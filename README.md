@@ -4,7 +4,7 @@
 
 在微信会话列表顶部插入**可点开的收纳组行**，点进去就是一个二级页面，只显示这个组的成员会话；返回键回到上一级，效果类似微信自带的「折叠的群聊」。
 
-**当前版本 v1.0.1** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
+**当前版本 v1.5.0** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
 
 ## 特性
 
@@ -14,6 +14,9 @@
 - ✅ **签名零配置起步**：内置微信 8.0.79 的实测 Hook 签名，安装即用；签名页提供「版本匹配状态行 / 一键填充内置 / 在线获取最新」，适配新微信无需重新打包。
 - ✅ **实时生效**：模块 App 里改分组 / 偏好 / 主题，经镜像通道 + Provider 通知，微信侧秒级自动刷新，无需重启微信。
 - ✅ **防御式 Hook**：每个 Hook 都包 try/catch + 日志，单条签名失效只会静默跳过该功能，不会崩微信。
+- ✅ **微信 8.0.78 适配**：会话适配器与长按菜单宿主类名随版本变更（如 `iq5/a1`→`jo5/y0`、`x3`→`s3`），经 DexKit 限包反查 + Hook 运行时动态锚定自动收编，无需手动改签名即可挂载。
+- ✅ **内置签名分析器 v1**：模块 App 内「签名分析器」页，root 环境下静态 DexKit 反查 + Hook 运行时实测回传（最高置信度），按微信版本生成签名并一键应用到当前版本；首页签名来源标注「分析器 / 内置 / 自定义」三态。
+- ✅ **已分组会话收纳**：已加入分组的会话在主会话列表自动隐藏（置顶会话除外），列表更清爽。
 
 ---
 
@@ -66,12 +69,12 @@
 
 ### 镜像自动发布（CI）
 
-App 里那个「私有 WebDAV 镜像」不再是手工传的 —— 只要往仓库改了 `app/src/main/assets/wechat_signatures.json` 并推到 `main`（或打 tag、手动触发 workflow），`.github/workflows/main.yml` 的 `publish-signature` job 就会把它 PUT 到 `https://r2pan.us.ci/webdav/wxgroup/wechat_signatures.json`，然后**回读比对 sha256** 确认落盘字节一致。
+App 里那个「私有 WebDAV 镜像」不再是手工传的 —— 只要往仓库改了 `app/src/main/assets/wechat_signatures.json` 并推到 `main`（或打 tag、手动触发 workflow），`.github/workflows/main.yml` 的 `publish-signature` job 就会把它 PUT 到 `https://«签名镜像域名»/webdav/wxgroup/wechat_signatures.json`，然后**回读比对 sha256** 确认落盘字节一致。
 
 | 行为 | 说明 |
 | --- | --- |
 | 触发条件 | `push`（main / tag）、`workflow_dispatch`；PR 跳过 |
-| 凭据 | Secrets `R2PAN_WEBDAV_USER` / `R2PAN_WEBDAV_PASS`，未配置时回落到内置账号 |
+| 凭据 | Secrets `«签名镜像»_WEBDAV_USER` / `«签名镜像»_WEBDAV_PASS`，未配置时回落到内置账号 |
 | 失败策略 | 重试 3 次；仍失败只打 `::warning::` 并在 Job Summary 记录，**不阻塞发版**（APK 内已内置签名，App 还有 jsDelivr / GitHub raw 兜底） |
 | 结果查看 | Actions run 的 Job Summary 会列出微信版本、revision、方法数、sha256、回读校验结果 |
 
@@ -82,7 +85,7 @@ App 里那个「私有 WebDAV 镜像」不再是手工传的 —— 只要往仓
 这个 WebDAV 账号的密码是**硬编码在 APK 里**的（反编译即得），所以绝不能给它整个网盘的权限。当前服务端配置：
 
 ```
-webdav_username  = webdav
+webdav_username  = «redacted»   # 凭据内置 APK，反编译即得，故服务端须 chroot 限制
 webdav_root_path = /wxgroup      # 账号被 chroot 在这个目录
 ```
 
@@ -196,23 +199,65 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 | --- | --- | --- |
 | `build` | 所有 push / PR | 装 SDK 35 → 解码 keystore → 出 debug + release APK（失败时把诊断日志写成 commit comment，省得翻 5 分钟的网页日志） |
 | `release` | 推 `v*` tag | 取签名包（没有就退回 debug 包）→ 发 GitHub Release |
-| `publish-signature` | 非 PR 的一切触发 | 把 `assets/wechat_signatures.json` 推到 r2pan WebDAV 镜像并回读校验 sha256 |
+| `publish-signature` | 非 PR 的一切触发 | 把 `assets/wechat_signatures.json` 推到签名镜像（WebDAV）并回读校验 sha256 |
 
 ---
 
 ## 更新日志
 
+### v1.5.0（2026-10-24）
+
+- **UI 主题与交互专项审计 + Material 3 渐进式优化**：沿用 Jetpack Compose + Material 3 架构，逐项审计真实源码后做小范围、可审查的补丁（视觉规范、首页、分组管理、主题系统、Compose 代码质量）。
+- **微信 8.0.78 适配**：会话适配器与长按菜单宿主类名随版本变更（如 `iq5/a1`→`jo5/y0`、`x3`→`s3`），经 DexKit 限包反查 + Hook 运行时动态锚定自动收编，无需手动改签名即可挂载。
+- **内置签名分析器 v1**：模块 App 内新增「签名分析器」页，root 环境下静态 DexKit 反查 Storage / 适配器 / 菜单宿主 / 字段，再用 Hook 运行时实测回传作为最高置信度覆盖，按微信版本生成签名并一键应用到当前版本（适配新微信不必等发版）；首页签名来源标注「分析器 / 内置 / 自定义」三态。
+- **已分组会话收纳**：已加入分组的会话在主会话列表自动隐藏（置顶会话除外），列表更清爽。
+- 新增 23 个单元测试（含签名 `fields`/`revision` JSON 往返、fallback 顺序等），`assembleDebug` + 单测全绿。
+
+### v1.4.1（2026-10-24）
+
+- 修复「检查更新」永远提示「已是最新」——版本号解析把 1.x 全退化成 `[1]`，导致语义化比较失效。
+
+### v1.4.0（2026-10-24）
+
+- 次版本号递增（含新功能，按项目惯例）。
+- 修复会话顺序变化后未重建模型，导致「置顶 / 取消置顶把分组成员打散出来」。
+- 修复置顶误判 / 已读不可用 / 切换动画丢失（1.3.12 区间）。
+
+### v1.3.9（2026-10-23）
+
+- 列表点击 / 长按统一改用 `resolveTap`（优先按下探测坐标），修复「置顶后分组第一个成员点不动」。
+- 关闭 `DIAG_LOG` 出正式版。
+
+### v1.3.4（2026-10-23）
+
+- 行容器解析改组合验证——名字候选必须真掏得出行 List（3200 渠道包的 r/g 陷阱）。
+
+### v1.3.3（2026-10-23）
+
+- 行容器结构反查沿继承链扫描（3200 渠道包容器字段在父类）；动态解析失败时输出字段形状诊断。
+- versionCode 15。
+
+### v1.3.2（2026-10-23）
+
+- 自适应解析：宿主锚定 + 结构校验动态收编适配器，DexKit 反查兜底。
+- 编译错误修复（k4Of 可空 / elvis 优先级）；CI 日志诊断增强（失败贴 commit comment）。
+
+### v1.3.1（2026-10-23）
+
+- 运行日志页 + ListView 适配器诊断（适配 3200 渠道包定位用）。
+- CI 编译失败修复（const val 作用域）；补镜像账号权限边界文档。
+
 ### v1.3.0（2026-10-23）
 
-- **签名镜像凭据轮换**：r2pan WebDAV 密码与面板管理 key 解耦（此前两者是同一个串，而密码是硬编码在 APK 里的 —— 等于把后台钥匙公开了）。三处同步：本仓库 `SignatureActivity.kt`、GitHub Secrets `R2PAN_WEBDAV_PASS`、服务端。
+- **签名镜像凭据轮换**：签名镜像 WebDAV 密码与面板管理 key 解耦（此前两者是同一个串，而密码是硬编码在 APK 里的 —— 等于把后台钥匙公开了）。三处同步：本仓库 `SignatureActivity.kt`、GitHub Secrets `«签名镜像»_WEBDAV_PASS`、服务端。
 - 代码里补了一段注释，写明「凭据必然公开，所以服务端必须把账号限制在签名目录内」这个约束。
 - 无功能变更；已装 v1.2.x 的用户不升级也能继续用「在线获取」（旧凭据在服务端已失效 → 会回落到 jsDelivr / GitHub raw）。
 
 ### v1.2.1（2026-10-23）
 
 - **修「在线获取签名 404」**：签名库 v1.0.1 迁 assets 后在线源仍指向旧 res/raw 路径。
-- 在线源升级为四级回退，并新增**私有 WebDAV 网盘镜像**（r2pan，Cloudflare 加速国内直连）为第一优先源；jsDelivr / GitHub API / raw 依次兜底，失败时汇总各源原因。
-- 新增 CI job `publish-signature`：推送即自动把 `assets/wechat_signatures.json` 同步到 r2pan 并回读校验 sha256。
+- 在线源升级为四级回退，并新增**私有签名镜像**（Cloudflare 加速国内直连）为第一优先源；jsDelivr / GitHub API / raw 依次兜底，失败时汇总各源原因。
+- 新增 CI job `publish-signature`：推送即自动把 `assets/wechat_signatures.json` 同步到签名镜像并回读校验 sha256。
 
 ### v1.2.0（2026-10-23）
 
