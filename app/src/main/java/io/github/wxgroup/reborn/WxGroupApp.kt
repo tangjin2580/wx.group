@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import io.github.wxgroup.reborn.core.GroupStore
 import io.github.wxgroup.reborn.core.GroupTheme
+import io.github.wxgroup.reborn.core.RunLog
 
 /**
  * 模块 App 的 Application：首次启动时把默认签名（8.0.78 实测）与空分组写入本应用私有目录，
@@ -17,6 +18,15 @@ class WxGroupApp : Application() {
         super.onCreate()
         GroupStore.ensureDefaults(this)
         applyThemeMode()
+        // 冷启动时 root 预创建跨进程镜像（运行日志 / 签名分析产物 / 分组 / 设置）。
+        // 否则微信进程（Hook 侧）写不进 /data/local/tmp（该目录普通应用建不了新文件，
+        // 只能覆盖已存在的 666 文件），会导致：内置分析器读不到「运行时实测」、运行日志页空白。
+        // 无 root 时静默失败（不阻塞启动）；已存在则跳过 su，避免每次冷启动弹 root 授权。
+        Thread({
+            if (!GroupStore.mirrorsReady() || !RunLog.mirrorReady()) {
+                GroupStore.provisionMirrorsWithRoot()
+            }
+        }, "wxgroup-provision").apply { isDaemon = true }.start()
     }
 
     private fun applyThemeMode() {

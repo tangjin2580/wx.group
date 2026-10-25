@@ -547,6 +547,10 @@ object GroupStore {
                     val v = root.optString("wechatVersion", "")
                     val cur = wechatVersionOf(context)
                     if (v.isNotBlank() && (cur.isBlank() || v == cur)) {
+                        // 日志留痕：让人只用日志就能判断「到底生效的是哪一份签名」。
+                        // 以前这里只往上抛 wechatVersion，于是「分析产物没生效、悄悄回退内置」
+                        // 这种故障在日志里完全看不出来（外部也不该靠截图去猜）。
+                        Log.i(TAG, "签名来源=分析产物镜像 version=$v revision=${signatureRevision(txt)}")
                         return WeChatSignatures.fromJson(root)
                     }
                 }
@@ -556,12 +560,15 @@ object GroupStore {
         // 本地保存/上一次装的旧副本。谁 revision 高用谁。
         val embedded = embeddedSignatureJson()
         val fromProvider = providerQuery(context, "signature")
-        val str = when {
-            fromProvider.isNullOrBlank() -> embedded
-            embedded == null -> fromProvider
-            signatureRevision(embedded) > signatureRevision(fromProvider) -> embedded
-            else -> fromProvider
+        val useEmbedded = when {
+            fromProvider.isNullOrBlank() -> true
+            embedded == null -> false
+            signatureRevision(embedded) > signatureRevision(fromProvider) -> true
+            else -> false
         }
+        val str = if (useEmbedded) embedded else fromProvider
+        Log.i(TAG, "签名来源=${if (useEmbedded) "内置" else "Provider"} " +
+            "revision=${str?.let { signatureRevision(it) } ?: 0}")
         return str?.let { try { WeChatSignatures.fromJson(JSONObject(it)) } catch (t: Throwable) { null } }
     }
 
@@ -759,11 +766,24 @@ object GroupStore {
     fun provisionMirrorsWithRoot(): Boolean = try {
         // 运行日志镜像也在这建：Hook 侧落盘、模块 App「运行日志」页读取（见 RunLog）
         // 签名镜像同理：分析器产物靠它送到微信进程
+        //
+        // ⚠️ 别用 `touch && chmod 666`：本机实测 /data/local/tmp 上 toybox 的 `chmod 666`
+        // 对已有文件经常返回 EPERM（该 FS 对 chmod 受限），于是文件卡在 0644 root，
+        // 微信进程与模块 App 都写不进去 —— 这正是「分析器读不到运行时实测 / 应用签名失败」的根因。
+        // 改为「先 rm 再 umask 000 重建」：umask 000 下 touch 直接产出 666（owner 是 shell
+        // 也无所谓，666 对所有 uid 可写），稳定可靠。
         val cmd = listOf(TMP_GROUPS, TMP_SETTINGS, RunLog.TMP_LOG, TMP_SIGNATURE)
-            .joinToString(" && ") { "touch $it && chmod 666 $it" }
+            .joinToString(" ; ") { "rm -f $it ; umask 000 ; touch $it" }
         val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
         p.outputStream.close()
-        p.waitFor() == 0
+        val ok = p.waitFor() == 0
+        // 兜底：部分 ROM 上 chmod 可用，再补一次（微信/模块 App 不是文件 owner 时 Os.chmod 会失败，忽略）
+        if (ok) {
+            for (it in listOf(TMP_GROUPS, TMP_SETTINGS, RunLog.TMP_LOG, TMP_SIGNATURE)) {
+                runCatching { makeWorldReadable(it) }
+            }
+        }
+        ok
     } catch (t: Throwable) {
         Log.e(TAG, "root 创建镜像文件失败: ${t.message}")
         false
