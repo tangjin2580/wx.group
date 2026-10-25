@@ -91,6 +91,7 @@ object SignatureAnalyzer {
         if (sources.isEmpty()) {
             return Report(version, error = "读不到微信的 dex（需要 root 授权）")
         }
+        Log.i(TAG, "分析微信 $version：dex 源 ${sources.size} 个 -> ${sources.keys.joinToString()}")
         onProgress("加载 dexkit…")
         try {
             System.loadLibrary("dexkit")
@@ -113,7 +114,11 @@ object SignatureAnalyzer {
 
         onProgress("汇总…")
         val runtime = readRuntimeProbe()
+        Log.i(TAG, "运行时实测键：${if (runtime.isEmpty()) "无（Hook 侧未落盘，见 README 预创建镜像）" else runtime.entries.joinToString { "${it.key}=${it.value}" }}")
         val findings = finalize(acc, runtime)
+        for (f in findings) {
+            Log.i(TAG, "分析项 ${f.key} -> ${f.level.name} value=${f.value ?: "-"} 候选=${f.candidates.size}${if (f.note.isNotEmpty()) " note=${f.note}" else ""}")
+        }
         val json = buildJson(ctx, version, findings)
         return Report(
             wechatVersion = version,
@@ -200,10 +205,13 @@ object SignatureAnalyzer {
             acc.getOrPut(key) { LinkedHashSet() }.addAll(names)
         }
 
-        // ① 会话对象类（k4）：靠「含 field_username / field_flag」这两个数据库列定位。
+        // ① 会话对象类（k4）：靠「含 field_username / field_flag」这些数据库列定位。
         //    ⚠️ 用 findClass 的 fields 匹配而不是 findField：实测 findField 的
         //    searchPackages 在只扫 base.apk 时命中不到（8.0.78 真机），
         //    而 findClass + matcher.fields 是同一套求值路径，稳定。
+        //    三个字段分别反查，命中全部收进候选集；finalize 里多候选按 AMBIGUOUS 处理，
+        //    不武断选第一个（避免选到父类或别的同名类），最终由运行时实测覆盖。
+        val storageCandidates = LinkedHashSet<String>()
         for (probe in listOf("field_username", "field_talker", "field_flag")) {
             val cls = try {
                 bridge.findClass {
@@ -215,11 +223,12 @@ object SignatureAnalyzer {
                 null
             }
             if (cls != null) {
-                add("Storage", listOf(cls.name))
+                storageCandidates.add(cls.name)
                 // 记住类本身：字段名直接从它（含父类）上枚举，比「按名字全局搜」可靠得多
                 if (storageChain.none { it.name == cls.name }) storageChain.add(cls)
             }
         }
+        add("Storage", storageCandidates.toList())
 
         // ② 会话适配器（ListView 分支）：声明 getItem(int) 且返回「会话对象家族」的类。
         //    这比「getView 签名」精确得多：8.0.78 上是 jo5.y0，8.0.79 是 iq5.a1，
@@ -326,6 +335,20 @@ object SignatureAnalyzer {
                 depth++
             }
         }
+        // 兜底：上面沿继承链枚举字段在 DexKit 2.3.0 上 `ClassData.getFields()` 可能抛异常
+        // （不可靠），导致 all 为空、字段名全 MISSING。这里改用 findField 按名字直接定位
+        // 每个目标字段 —— 名字即微信数据库列名，不参与混淆，跨版本最稳。即便类型判定不准，
+        // FieldProbe.resolve 的「关键字」兜底也能兜住。
+        if (all.isEmpty()) {
+            for (probe in FIELD_PROBES) {
+                for (n in probe.names) {
+                    findFieldByName(bridge, n)?.let { (name, type) ->
+                        all.putIfAbsent(name, type)
+                        Log.i(TAG, "字段兜底反查($n) -> $name:$type")
+                    }
+                }
+            }
+        }
         add("fieldScan", listOf(all.entries.take(60).joinToString(",") { "${it.key}:${it.value}" }))
         for (probe in FIELD_PROBES) {
             val hit = probe.resolve(all)
@@ -396,6 +419,14 @@ object SignatureAnalyzer {
     } catch (t: Throwable) {
         Log.w(TAG, "findMethod($pkg) 失败: ${t.message}")
         emptyList()
+    }
+
+    /** 按字段名全局反查（不限定包/类，名字即微信数据库列名，稳定）：返回 (字段名, 类型)。用于字段名兜底反查 */
+    private fun findFieldByName(bridge: DexKitBridge, name: String): Pair<String, String>? = try {
+        bridge.findField { matcher { this.name = name } }.firstOrNull()?.let { it.name to it.typeName }
+    } catch (t: Throwable) {
+        Log.w(TAG, "findField($name) 失败: ${t.message}")
+        null
     }
 
     // ==================================================================================
@@ -531,15 +562,34 @@ object SignatureAnalyzer {
         val classes = base.classes.toLinkedMap()
         val fields = base.fields.toLinkedMap()
         val applied = mutableListOf<String>()
+        val kept = mutableListOf<String>()
         for (f in findings) {
             if (f.level != Level.OK || f.value == null) continue
+            val isRuntime = f.note.contains("运行时实测")
+            val baseVal = when {
+                f.key.startsWith("field:") -> base.fields[f.key.removePrefix("field:")]
+                f.key in CLASS_KEYS -> base.classes[f.key]
+                else -> null
+            }
+            // 覆盖规则（关键：宁可少改，也不能把能用的内置签名改坏）：
+            //   · 运行时实测 —— Hook 在微信进程里真取到值，最高可信，始终覆盖；
+            //   · 内置缺失该项 —— 静态补上（新版本内置还没录入时）；
+            //   · 与内置一致 —— 静态确认，覆盖成同一值（无害）；
+            //   · 内置有不同值且非运行时 —— 保留内置，不覆盖（防静态误判把能用的签名改坏）。
+            val override = isRuntime || baseVal.isNullOrBlank() || baseVal == f.value
+            if (!override) {
+                Log.i(TAG, "保留内置 ${f.key}=$baseVal（静态候选 ${f.value} 与内置不符且非运行时实测，未覆盖）")
+                kept.add(f.key)
+                continue
+            }
             when {
                 f.key.startsWith("field:") -> fields[f.key.removePrefix("field:")] = f.value
                 f.key in CLASS_KEYS -> classes[f.key] = f.value
                 else -> continue   // 多候选 / 诊断项不落签名
             }
-            applied.add(f.key)
+            applied.add(f.key + if (isRuntime) "(运行时)" else "")
         }
+        Log.i(TAG, "签名组装完成：覆盖 ${applied.size} 项 [$applied]，保留内置 ${kept.size} 项 [$kept]")
 
         val sig = base.copy(
             wechatVersion = version,
@@ -570,6 +620,16 @@ object SignatureAnalyzer {
         } catch (t: Throwable) {
             Log.e(TAG, "组装签名 JSON 失败: ${t.message}")
             null
+        }.also {
+            if (it != null) {
+                val parsed = try { WeChatSignatures.fromJson(JSONObject(it)) } catch (_: Throwable) { null }
+                Log.i(TAG, "产出签名 version=${parsed?.wechatVersion} revision=${parsed?.revision} " +
+                    "classes=${parsed?.classes?.size ?: 0} fields=${parsed?.fields?.size ?: 0}")
+                parsed?.classes?.forEach { (k, v) -> Log.i(TAG, "  类 $k = $v") }
+                parsed?.fields?.forEach { (k, v) -> Log.i(TAG, "  字段 $k = $v") }
+            } else {
+                Log.e(TAG, "产出签名为空（组装失败）")
+            }
         }
     }
 
