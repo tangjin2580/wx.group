@@ -53,6 +53,8 @@ class SettingsActivity : AppCompatActivity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 进页面之前先把本页深浅色对齐模块设置（只影响本 Activity）
+        LegacyThemeSync.applyNightMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
 

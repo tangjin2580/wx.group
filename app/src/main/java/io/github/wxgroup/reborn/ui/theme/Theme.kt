@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import io.github.wxgroup.reborn.core.GroupTheme
 import io.github.wxgroup.reborn.ui.Motion
@@ -94,8 +95,29 @@ data class AppColors(
     /** 选中 / 展开态的浅色底 */
     val selectedBackground: Color,
     /** 普通行底色（微信原生中性色，不铺彩色） */
-    val normalBackground: Color
-)
+    val normalBackground: Color,
+    // ── Liquid Glass 材质令牌（半透明玻璃卡片 + 渐变背景）──
+    /** 页面渐变背景三段：上 → 中 → 下（随主题着色，浅色淡、深色暗） */
+    val bgGradientTop: Color,
+    val bgGradientMid: Color,
+    val bgGradientBottom: Color,
+    /** 玻璃卡片填充渐变：极弱的两档（避免发白/浑浊，文字对比优先） */
+    val glassFillTop: Color,
+    val glassFillBottom: Color,
+    /** 低对比度细边框：只负责把卡片从背景里「切」出来 */
+    val glassBorder: Color,
+    /** 悬浮底栏填充（接近不透明，防止内容透过来形成重影） */
+    val navFill: Color
+) {
+    /**
+     * 开关 / 滑块等控件的「拇指」色。
+     *
+     * 浅色用纯白（iOS 观感）；深色用近白但不刺眼的 #ECECF1 ——
+     * 以前这里写死 `Color.White`，深色主题下就是一块扎眼的「白色残留」。
+     */
+    val controlThumb: Color
+        get() = if (pageBg.luminance() < 0.5f) Color(0xFFECECF1) else Color.White
+}
 
 private fun defaultAppColors(): AppColors = AppColors(
     pageBg = PageBgLight,
@@ -114,7 +136,15 @@ private fun defaultAppColors(): AppColors = AppColors(
     accent = IconMint,
     iconBackground = Color(0xFFE3F5F1),
     selectedBackground = Color(0xFFF0FAF8),
-    normalBackground = Color(0xFFFFFFFF)
+    normalBackground = Color(0xFFFFFFFF),
+    bgGradientTop = Color(0xFFEDF1F8),
+    bgGradientMid = Color(0xFFF0F3F9),
+    bgGradientBottom = Color(0xFFF3F2FA),
+    glassFillTop = Color.White,
+    glassFillBottom = Color.White,
+    // 浅色卡片上一条极淡的冷灰线（白线会完全看不见，深线又太硬）
+    glassBorder = Color(0x11000000),
+    navFill = Color(0xFFF7F7FA)
 )
 
 /** 自定义配色的 CompositionLocal（默认是兜底值，实际总由 [WxRebornTheme] 下发） */
@@ -123,9 +153,51 @@ val LocalAppColors = staticCompositionLocalOf { defaultAppColors() }
 /** 把 core 的 [GroupTheme.Palette] 翻译成 Compose 语义色 */
 private fun appColorsOf(p: GroupTheme.Palette, dark: Boolean): AppColors {
     val primary = Color(p.primary)
+    val cardBg = Color(p.cardBg)
+
+    // ── Liquid Glass 派生：浅 / 深各自一套，绝不共用 ──
+    // 浅色 = 淡蓝灰底 + 近白清透卡片 + 低对比冷灰细边
+    // 深色 = 近黑底 + 深灰卡片（不掺白，避免「灰白雾感」）+ 细白边
+    val bgTop: Color
+    val bgMid: Color
+    val bgBottom: Color
+    val gTop: Color
+    val gBottom: Color
+    val gBorder: Color
+    val navFill: Color
+    if (dark) {
+        // 背景固定为中性深色（只掺一点主题色，避免绿色/橙色主题把页面底色带偏）
+        bgTop = Color(GroupTheme.blend(0xFF0F1216.toInt(), p.iconBackground, 0.04f))
+        bgMid = Color(0xFF111419.toInt())
+        bgBottom = Color(GroupTheme.blend(0xFF14121B.toInt(), p.selectedBackground, 0.06f))
+        // 深色卡片：**单层实色**，比背景亮一档即可。
+        // 之前是 0.97/0.95 半透明 + 两档渐变，在深底上会合成出一层灰白雾，
+        // 既看不出「玻璃」也不干净 —— 深色下最稳的是实色 + 细边 + 几乎不可见的阴影。
+        val cardSolid = Color(GroupTheme.blend(0xFF1B1E24.toInt(), p.cardBg, 0.22f))
+        gTop = cardSolid
+        gBottom = cardSolid
+        gBorder = Color.White.copy(alpha = 0.07f)
+        // 底栏：比背景亮一档、比卡片暗半档。
+        // 三层关系必须站得住 —— 只靠一条 hairline 分隔时，深色下底栏会和内容糊成一片。
+        navFill = Color(GroupTheme.blend(0xFF1C1E24.toInt(), p.cardBg, 0.10f))
+    } else {
+        // 淡蓝灰 → 淡紫：**固定中性基底**，只掺极少量主题色。
+        // 之前按 iconBackground 混 30%，绿色/橙色主题会把整页背景染成绿/橙。
+        bgTop = Color(GroupTheme.blend(0xFFEAF0F8.toInt(), p.iconBackground, 0.10f))
+        bgMid = Color(0xFFEDF1F9.toInt())
+        bgBottom = Color(GroupTheme.blend(0xFFF0F1FA.toInt(), p.selectedBackground, 0.12f))
+        // 浅色卡片：纯白实色。半透明白叠在淡蓝背景上会「微微发青」，
+        // 两档渐变又会在卡内形成一条横向色差 —— 都是「廉价玻璃」的来源。
+        gTop = Color.White
+        gBottom = Color.White
+        gBorder = Color(0x11000000)
+        // 底栏：背景(#F0F1FA) < 底栏(#F7F7FA) < 卡片(#FFFFFF)，靠一条 hairline 分隔
+        navFill = Color(0xFFF7F7FA)
+    }
+
     return AppColors(
         pageBg = if (dark) PageBgDark else PageBgLight,
-        cardBg = Color(p.cardBg),
+        cardBg = cardBg,
         // 次级容器 = 卡片底色朝正文色混 5%：浅色更浅灰、深色更深灰，永远差一档可读
         surfaceVariant = Color(GroupTheme.blend(p.cardBg, p.textPrimary, 0.05f)),
         textPrimary = Color(p.textPrimary),
@@ -142,7 +214,14 @@ private fun appColorsOf(p: GroupTheme.Palette, dark: Boolean): AppColors {
         accent = Color(p.accent),
         iconBackground = Color(p.iconBackground),
         selectedBackground = Color(p.selectedBackground),
-        normalBackground = Color(p.normalBackground)
+        normalBackground = Color(p.normalBackground),
+        bgGradientTop = bgTop,
+        bgGradientMid = bgMid,
+        bgGradientBottom = bgBottom,
+        glassFillTop = gTop,
+        glassFillBottom = gBottom,
+        glassBorder = gBorder,
+        navFill = navFill
     )
 }
 
@@ -177,7 +256,14 @@ private fun animateAppColors(target: AppColors, durationMs: Int): AppColors {
         accent = animColor(target.accent, spec, "accent"),
         iconBackground = animColor(target.iconBackground, spec, "iconBackground"),
         selectedBackground = animColor(target.selectedBackground, spec, "selectedBackground"),
-        normalBackground = animColor(target.normalBackground, spec, "normalBackground")
+        normalBackground = animColor(target.normalBackground, spec, "normalBackground"),
+        bgGradientTop = animColor(target.bgGradientTop, spec, "bgGradientTop"),
+        bgGradientMid = animColor(target.bgGradientMid, spec, "bgGradientMid"),
+        bgGradientBottom = animColor(target.bgGradientBottom, spec, "bgGradientBottom"),
+        glassFillTop = animColor(target.glassFillTop, spec, "glassFillTop"),
+        glassFillBottom = animColor(target.glassFillBottom, spec, "glassFillBottom"),
+        glassBorder = animColor(target.glassBorder, spec, "glassBorder"),
+        navFill = animColor(target.navFill, spec, "navFill")
     )
 }
 
@@ -249,6 +335,11 @@ fun WxRebornTheme(
             outline = colors.outline,
             outlineVariant = colors.outlineVariant,
             surfaceContainer = colors.surfaceVariant,
+            // 弹窗 / 菜单 / 填充式输入框取这几个容器色：不显式给会回落成
+            // 默认中性色，深色下容易出现「白底弹窗」或灰白雾感
+            surfaceContainerLow = colors.surfaceVariant,
+            surfaceContainerHigh = colors.cardBg,
+            surfaceContainerHighest = colors.surfaceVariant,
             error = StatusError,
             onError = Color.White
         )
@@ -269,6 +360,11 @@ fun WxRebornTheme(
             outline = colors.outline,
             outlineVariant = colors.outlineVariant,
             surfaceContainer = colors.surfaceVariant,
+            // 弹窗 / 菜单 / 填充式输入框取这几个容器色：不显式给会回落成
+            // 默认中性色，深色下容易出现「白底弹窗」或灰白雾感
+            surfaceContainerLow = colors.surfaceVariant,
+            surfaceContainerHigh = colors.cardBg,
+            surfaceContainerHighest = colors.surfaceVariant,
             error = StatusError,
             onError = Color.White
         )

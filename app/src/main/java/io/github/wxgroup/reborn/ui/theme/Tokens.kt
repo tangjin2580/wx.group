@@ -46,10 +46,17 @@ object WxSpace {
     val xxl = 24.dp
     val xxxl = 32.dp
 
-    val screen = lg       // 页面左右边距
-    val betweenCards = xl // 相邻卡片 / 区块之间的垂直间距
-    val gapIconText = md  // 图标 → 文字
-    val gapTextIcon = xs  // 文字 → 右侧图标
+    // ── 语义化间距：页面代码只取这几个，不再各自拼 dp ──
+    val screen = lg          // 页面左右边距（全页统一，保证边缘对齐）
+    val betweenCards = lg    // 卡片之间（20 → 16：收紧，避免「一块一块堆起来」）
+    val betweenBlocks = xl   // 区块之间（如「常用操作」标题组 → 状态卡）
+    val cardPadH = md        // 卡片横向内边距（14 → 12）
+    val cardPadV = md        // 卡片纵向内边距
+    val rowPadH = md         // 列表行横向内边距
+    val rowPadV = xxs        // 列表行纵向内边距（行高由 WxSize.rowMeta 统一锁定）
+    val gapIconText = md     // 图标 → 文字
+    val gapTextIcon = xs     // 文字 → 右侧图标
+    val sectionGap = sm      // 区块标题 → 内容
 }
 
 /**
@@ -60,10 +67,17 @@ object WxSpace {
  * @property pill 胶囊（角标、状态标签）
  */
 object WxShape {
-    val card: CornerBasedShape = RoundedCornerShape(16.dp)
-    val cardTop: CornerBasedShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-    val control: CornerBasedShape = RoundedCornerShape(12.dp)
-    val field: CornerBasedShape = RoundedCornerShape(12.dp)
+    /** 卡片 / 大容器：18dp —— iOS 分组卡片的观感，比 20dp 更利落 */
+    val card: CornerBasedShape = RoundedCornerShape(18.dp)
+    val cardTop: CornerBasedShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    /** 悬浮底栏：更大的胶囊圆角 */
+    val bar: CornerBasedShape = RoundedCornerShape(24.dp)
+    /** 首页状态图标块（36dp 见方，圆角约 1/3 边长） */
+    val hero: CornerBasedShape = RoundedCornerShape(11.dp)
+    /** 操作磁贴的图标块（34dp 见方） */
+    val tile: CornerBasedShape = RoundedCornerShape(10.dp)
+    val control: CornerBasedShape = RoundedCornerShape(10.dp)
+    val field: CornerBasedShape = RoundedCornerShape(10.dp)
     val inner: CornerBasedShape = RoundedCornerShape(7.dp)   // 图标底块
     val pill: CornerBasedShape = CircleShape
 
@@ -89,17 +103,19 @@ object WxSize {
     val touchMin = 48.dp      // 最小触摸目标
     val touchCompact = 40.dp  // 布局实在挤不下时的下限（如拖动手柄）
 
-    val iconRow = 20.dp       // 行内图标视觉尺寸
-    val iconNav = 24.dp       // 底部导航图标
-    val iconSmall = 18.dp     // 图标底块内的矢量图标
-    val iconInBlock = 18.dp
+    val iconRow = 18.dp       // 行内图标视觉尺寸（20 → 18：与 15sp 正文更协调）
+    val iconNav = 22.dp       // 底部导航图标
+    val iconSmall = 16.dp     // 图标底块内的矢量图标
+    val iconInBlock = 16.dp
 
-    val iconBox = 30.dp       // 图标底块（正方形容器）
-    val avatarBox = 36.dp     // 分组图标（比设置项图标稍大一级）
+    val iconBox = 28.dp       // 图标底块（正方形容器）
+    val avatarBox = 34.dp     // 分组图标（比设置项图标稍大一级）
 
-    val rowItem = 52.dp       // 设置项最小行高
-    val rowGroup = 64.dp      // 分组列表行高（拖动排序依赖等高）
-    val rowHero = 72.dp       // 仪表盘主状态行
+    val rowItem = 48.dp       // 设置项最小行高
+    val rowGroup = 60.dp      // 分组列表行高（拖动排序依赖等高）
+    val rowHero = 64.dp       // 仪表盘主状态行
+    /** 状态明细行统一行高：五行必须严格等高，靠固定高度而不是 padding 拼出来 */
+    val rowMeta = 42.dp
     val button = 44.dp        // 按钮高度
     val buttonSmall = 36.dp
 
@@ -107,9 +123,29 @@ object WxSize {
     val badgeWidthSingle = 20.dp
     val badgeWidthDouble = 28.dp
 
+    /** 首页状态图标块（56 → 36：原来那个大绿块是「臃肿」的主要来源） */
+    val heroIcon = 36.dp
+    /** 状态图标块里的矢量图标 */
+    val iconHero = 19.dp
+    /** 操作磁贴的图标块 */
+    val tileIcon = 34.dp
+    val iconTile = 18.dp
+    /** 操作磁贴统一高度：四个磁贴必须一模一样，靠固定高度保证 */
+    val tileHeight = 96.dp
+    /** 底部导航栏内容高度（58 → 52） */
+    val navBar = 52.dp
+    /** Large Title 展开高度：152 → 116，砍掉的就是状态栏和标题之间那截空白 */
+    val topBarExpanded = 116.dp
+    /** Large Title 折叠高度 */
+    val topBarCollapsed = 54.dp
+    /** 主题卡头部图标块 */
+    val themeTile = 40.dp
+
     val strokeCard = 0.5.dp   // 卡片描边（iOS 风格细线）
     val strokeControl = 1.dp  // 控件描边
     val elevationNone = 0.dp
+    /** 卡片环境阴影：2dp，几乎只剩「浮起一点点」的暗示，不用厚重投影 */
+    val glassShadow = 2.dp
 }
 
 /**

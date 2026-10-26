@@ -31,6 +31,8 @@ class LogActivity : AppCompatActivity() {
     private lateinit var tvLog: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 进页面之前先把本页深浅色对齐模块设置（只影响本 Activity）
+        LegacyThemeSync.applyNightMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_log)
         title = getString(R.string.log_title)

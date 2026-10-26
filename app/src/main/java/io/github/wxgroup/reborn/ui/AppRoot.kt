@@ -3,16 +3,29 @@ package io.github.wxgroup.reborn.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Folder
@@ -22,29 +35,44 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.wxgroup.reborn.R
 import io.github.wxgroup.reborn.core.Updater
@@ -60,13 +88,15 @@ import io.github.wxgroup.reborn.ui.screens.ThemeScreen
 import io.github.wxgroup.reborn.ui.state.AppViewModel
 import io.github.wxgroup.reborn.ui.state.Tab
 import io.github.wxgroup.reborn.ui.theme.LocalAppColors
+import io.github.wxgroup.reborn.ui.theme.WxShape
 import io.github.wxgroup.reborn.ui.theme.WxSize
 import io.github.wxgroup.reborn.ui.theme.WxSpace
+import io.github.wxgroup.reborn.ui.theme.pageBackgroundBrush
 import io.github.wxgroup.reborn.ui.theme.resolvedDarkTheme
 import io.github.wxgroup.reborn.ui.theme.WxRebornTheme
 
 /**
- * 应用根界面：包主题 + 脚手架（顶栏 / 内容 / 底部导航 / Snackbar）。
+ * 应用根界面：包主题 + 脚手架（顶栏 / 内容 / 悬浮玻璃底栏 / Snackbar）。
  *
  * ── 职责边界 ──
  * 这里只做三件事：**收集状态、接线跳转、提供公共容器**（Snackbar）。
@@ -89,6 +119,20 @@ fun AppRoot(vm: AppViewModel) {
         val colors = LocalAppColors.current
         val context = LocalContext.current
 
+        // 状态栏 / 导航栏图标深浅跟随强制主题（系统自动判定在「强制深色」时可能反色）
+        val darkForBars = resolvedDarkTheme(settings.darkMode)
+        val view = LocalView.current
+        DisposableEffect(darkForBars) {
+            val act = context as? Activity
+            val w = act?.window
+            if (w != null) {
+                val c = WindowCompat.getInsetsController(w, view)
+                c.isAppearanceLightStatusBars = !darkForBars
+                c.isAppearanceLightNavigationBars = !darkForBars
+            }
+            onDispose {}
+        }
+
         // 当前选中的 Tab；用 rememberSaveable 保证旋转 / 折叠屏切换后不丢
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
         // 主题页：从设置进，作为一层覆盖展示（返回即回到底部 Tab）
@@ -100,8 +144,15 @@ fun AppRoot(vm: AppViewModel) {
         val snackbarHost = remember { SnackbarHostState() }
 
         // Large Title 折叠行为：向上滚动时大标题收成小标题
+        val topBarState = rememberTopAppBarState()
+        // 切换 Tab 时把顶栏恢复展开：滚动状态是共享的，
+        // 不重置会出现「内容已回到顶部、标题却还是折叠小字」的错位
+        LaunchedEffect(tab) {
+            topBarState.heightOffset = 0f
+            topBarState.contentOffset = 0f
+        }
         val scrollBehavior: TopAppBarScrollBehavior =
-            TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+            TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topBarState)
 
         // ── 通用跳转 ──
         val openMembers: () -> Unit = { context.startActivitySafe<GroupManageActivity>() }
@@ -115,9 +166,11 @@ fun AppRoot(vm: AppViewModel) {
             (context as? Activity)?.let { Updater.check(it, manual = true) }
         }
 
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.pageBg
+        // 渐变背景容器（替代原来的纯色 Surface）：低饱和三档过渡，随主题着色
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(pageBackgroundBrush())
         ) {
             Scaffold(
                 modifier = Modifier
@@ -125,6 +178,7 @@ fun AppRoot(vm: AppViewModel) {
                     // 关键：把滚动事件传给顶栏，标题才会跟着折叠
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
                 snackbarHost = { SnackbarHost(snackbarHost) },
+                containerColor = Color.Transparent,
                 topBar = {
                     // 覆盖层（主题页 / 签名分析器）：顶栏换成「标题 + 返回」
                     if (themeOpen || analyzerOpen) {
@@ -143,34 +197,113 @@ fun AppRoot(vm: AppViewModel) {
                                     )
                                 }
                             },
+                            // 不透明顶栏：透明时正文会从下面透上来，和标题叠字（重影）
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = colors.pageBg,
+                                containerColor = colors.bgGradientTop,
+                                scrolledContainerColor = colors.bgGradientTop,
                                 titleContentColor = colors.textPrimary
                             )
                         )
                     } else {
-                        LargeTopAppBar(
-                            title = { Text(tab.label) },
-                            scrollBehavior = scrollBehavior,
-                            colors = TopAppBarDefaults.largeTopAppBarColors(
-                                containerColor = colors.pageBg,
-                                scrolledContainerColor = colors.pageBg,
-                                titleContentColor = colors.textPrimary
+                        // ── 顶栏「滚动渐隐」──
+                        // collapsedFraction: 0 = 大标题全展开，1 = 已折叠成小标题。
+                        // 未滚动时（0）顶栏完全透明——列表本来就从标题下方开始，不需要底色；
+                        // 越往下滚越不透明，滚上来的正文被柔和压暗/盖住，同时标题始终可读。
+                        // 纯 alpha 渐变，不做实时模糊（minSdk 24 上成本可控）。
+                        // 在**绘制阶段**读折叠进度：只触发重绘，不触发重组。
+                        // （之前放在 composition 里读，顶栏每帧重组，标题折叠表现异常）
+                        val scrimColor = colors.bgGradientTop
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val f = scrollBehavior.state.collapsedFraction
+                                    val a = ((f - 0.04f) / 0.45f).coerceIn(0f, 1f)
+                                    if (a > 0f) {
+                                        drawRect(color = scrimColor.copy(alpha = a))
+                                    }
+                                }
+                        ) {
+                            LargeTopAppBar(
+                                title = {
+                                    // 折叠进度：0 = 大标题展开，1 = 已收成单行小标题。
+                                    // 只在 title 这一小段里读（下面只有 1~2 个 Text），
+                                    // 每帧重组的代价可以忽略；绝不能放到外层 scrim 上读，
+                                    // 否则整个顶栏每帧重测，折叠动作会被打断。
+                                    val frac = scrollBehavior.state.collapsedFraction
+                                    // 首屏副标题：随折叠淡出，并在彻底折叠前移除，避免占位把主标题顶偏
+                                    val subAlpha = ((0.50f - frac) / 0.25f).coerceIn(0f, 1f)
+
+                                    // 主标题字号插值：28sp(展开) → 22sp(折叠)。
+                                    // 之前写死 headlineMedium，无论折没折叠都是同一个字号，
+                                    // 视觉上就"只有位移、没有收缩"。
+                                    val titleSize = (28f - 6f * frac.coerceIn(0f, 1f)).sp
+                                    // 必须用 Column 收口：Material3 的 title 槽只会摆放单个
+                                    // 可组合项，两个 Text 直接并列会被叠在同一位置（重影）。
+                                    Column {
+                                        Text(
+                                            text = if (tab == Tab.HOME) stringResource(R.string.tab_home)
+                                            else tab.label,
+                                            style = MaterialTheme.typography.headlineMedium.copy(
+                                                fontSize = titleSize,
+                                                lineHeight = (titleSize.value * 1.18f).sp
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (tab == Tab.HOME && subAlpha > 0f) {
+                                            Text(
+                                                stringResource(R.string.home_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.graphicsLayer { alpha = subAlpha }
+                                            )
+                                        }
+                                    }
+                                },
+                                scrollBehavior = scrollBehavior,
+                                // 默认 152dp 的展开高度在中文单行标题上会空出一大截，
+                                // 收到 116dp：状态栏 → 标题的空白从 ~48dp 降到 ~20dp，
+                                // 标题与正文之间也顺带收紧，首屏信息量明显变大。
+                                expandedHeight = WxSize.topBarExpanded,
+                                collapsedHeight = WxSize.topBarCollapsed,
+                                colors = TopAppBarDefaults.largeTopAppBarColors(
+                                    // 底色交给上面的 scrim，顶栏本体透明
+                                    containerColor = Color.Transparent,
+                                    scrolledContainerColor = Color.Transparent,
+                                    titleContentColor = colors.textPrimary
+                                )
                             )
-                        )
+                        }
                     }
                 },
                 bottomBar = {
                     if (themeOpen || analyzerOpen) return@Scaffold
-                    // iOS 风格：底栏铺卡片底色 + 顶部细分隔线（不再是透明悬浮）
-                    Column {
+                    // iOS 风格底栏：**贴底全宽**，背景一路铺到屏幕底边，
+                    // 内部用 navigationBarsPadding 避让导航栏 / 手势条。
+                    //
+                    // 之前做成「悬浮圆角条 + 底部留 8dp + alpha 0.82」：导航下面那道缝
+                    // 会露出滚动内容，白卡 + 白导航 + 内容三方叠出横向白块（就是用户
+                    // 看到的「白色矩形 / 残影」）。贴底 + 不透明后缝隙彻底消失。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SolidColor(colors.navFill))
+                    ) {
                         HorizontalDivider(
                             thickness = WxSize.strokeCard,
-                            color = colors.outlineVariant
+                            color = colors.glassBorder
                         )
-                        NavigationBar(
-                            containerColor = colors.cardBg,
-                            tonalElevation = WxSize.elevationNone
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                // 手势安全区：navigationBarsPadding 同时覆盖三键栏与手势条，
+                                // 保证底栏内容不会被系统条压住，也不会被内容滚上来穿透。
+                                .navigationBarsPadding()
+                                .height(WxSize.navBar),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             NavTabItem(
                                 selected = tab == Tab.HOME,
@@ -194,6 +327,12 @@ fun AppRoot(vm: AppViewModel) {
                     }
                 }
             ) { padding ->
+                // 悬浮底栏已由 Scaffold 预留高度；再补 8dp 呼吸位，
+                // 确保滚到底时最后一项不会贴着导航上沿（更不会钻到它下面）
+                val contentPadding = PaddingValues(
+                    top = padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding() + WxSpace.sm
+                )
                 if (themeOpen) {
                     ThemeScreen(
                         themeId = settings.themeId,
@@ -208,14 +347,14 @@ fun AppRoot(vm: AppViewModel) {
                             vm.setTheme(io.github.wxgroup.reborn.core.GroupTheme.Id.DEFAULT)
                             vm.setDarkMode(io.github.wxgroup.reborn.core.GroupTheme.Mode.SYSTEM)
                         },
-                        contentPadding = padding
+                        contentPadding = contentPadding
                     )
                     return@Scaffold
                 }
                 if (analyzerOpen) {
                     AnalyzerScreen(
                         snackbarHost = snackbarHost,
-                        contentPadding = padding
+                        contentPadding = contentPadding
                     )
                     return@Scaffold
                 }
@@ -232,7 +371,7 @@ fun AppRoot(vm: AppViewModel) {
                     when (current) {
                         Tab.HOME -> HomeScreen(
                             state = home,
-                            contentPadding = padding,
+                            contentPadding = contentPadding,
                             onGuideToggle = vm::toggleGuide,
                             onOpenSignature = openSignature,
                             onQuick = { action ->
@@ -264,12 +403,12 @@ fun AppRoot(vm: AppViewModel) {
                             onMove = vm::moveGroup,
                             onRefresh = vm::refreshAll,
                             snackbarHost = snackbarHost,
-                            contentPadding = padding
+                            contentPadding = contentPadding
                         )
 
                         Tab.SETTINGS -> SettingsScreen(
                             state = settings,
-                            contentPadding = padding,
+                            contentPadding = contentPadding,
                             onTheme = openTheme,
                             onSignature = openSignature,
                             onAnalyzer = openAnalyzer,
@@ -287,36 +426,65 @@ fun AppRoot(vm: AppViewModel) {
 }
 
 /**
- * 底部导航的单个 Tab 项。
+ * 底部导航的单个 Tab 项（悬浮玻璃条内）。
  *
- * 选中色取当前主题的 [AppColors.primary]（以前写死薄荷绿，换主题后底栏不跟着变）；
- * 选中底块用主色低透明度，比「铺一整块主色」克制，也不会压过页面内容。
+ * 选中态：图标与文字用主题主色，背后垫一块主色低透明度的圆角胶囊（iOS 选中高亮），
+ * 未选中用低饱和描边色 —— 切换有 animateColorAsState 的轻过渡（见 WxRebornTheme）。
  */
 @Composable
 private fun RowScope.NavTabItem(
     selected: Boolean,
     onClick: () -> Unit,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String
 ) {
     val colors = LocalAppColors.current
-    NavigationBarItem(
-        selected = selected,
-        onClick = onClick,
-        icon = {
+    // 选中胶囊：10% 主色，非常轻 —— 它只负责「圈出当前位置」，
+    // 不该像一块实心按钮压在底栏上。原来 14% + 20dp 横内边距显得又宽又重。
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) colors.primary.copy(alpha = 0.10f) else Color.Transparent,
+        label = "navPill"
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.textSecondary,
+        label = "navIcon"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.textSecondary,
+        label = "navText"
+    )
+    // 整格可点（点击区完整），选中胶囊只包住「图标 + 文字」，不铺满整格
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable(onClick = onClick, role = Role.Tab)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(WxShape.pill)
+                .background(pillColor)
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
+                tint = iconColor,
                 modifier = Modifier.size(WxSize.iconNav)
             )
-        },
-        label = { Text(label) },
-        colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = colors.primary,
-            selectedTextColor = colors.primary,
-            indicatorColor = colors.primary.copy(alpha = 0.14f)
-        )
-    )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = textColor
+            )
+        }
+    }
 }
 
 /** 稳妥跳转：目标 Activity 不存在（如被裁剪）时静默失败，不崩 */

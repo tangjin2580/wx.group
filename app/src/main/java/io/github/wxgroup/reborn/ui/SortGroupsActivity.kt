@@ -39,6 +39,8 @@ class SortGroupsActivity : AppCompatActivity() {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 进页面之前先把本页深浅色对齐模块设置（只影响本 Activity）
+        LegacyThemeSync.applyNightMode(this)
         super.onCreate(savedInstanceState)
         title = "分组排序"
 

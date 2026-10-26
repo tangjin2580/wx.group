@@ -23,13 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -46,7 +43,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.wxgroup.reborn.ui.theme.CardShape
 import io.github.wxgroup.reborn.ui.theme.LocalAppColors
 
 /* ══════════════════════════════════════════════════════════════════════════════
@@ -135,14 +131,8 @@ fun SettingsGroup(
                 modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
             )
         }
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = CardShape,
-            // 卡片纯白（深色 #1C1C1E），无阴影，只有极淡描边
-            colors = CardDefaults.cardColors(containerColor = colors.cardBg),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            border = BorderStroke(0.5.dp, colors.outlineVariant)
-        ) {
+        // 统一走玻璃卡片：否则这里会是一块不透明白卡，和相邻玻璃卡并排就成「白色矩形」
+        WxCard {
             Column(content = content)
         }
     }
@@ -274,7 +264,8 @@ fun SettingsSwitchItem(
                 // 开启态跟着当前主题走（以前写死薄荷绿，换了主题开关不变色）
                 checkedThumbColor = colors.onPrimary,
                 checkedTrackColor = colors.primary,
-                uncheckedThumbColor = Color.White,
+                // 关闭态拇指：以前写死白色，深色主题下就是一块刺眼的白色残留
+                uncheckedThumbColor = colors.controlThumb,
                 uncheckedTrackColor = colors.textSecondary.copy(alpha = 0.35f),
                 uncheckedBorderColor = Color.Transparent
             )
@@ -300,13 +291,8 @@ fun CollapsibleCard(
         targetValue = if (expanded) 180f else 0f,
         label = "arrowRotation"
     )
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = CardShape,
-        colors = CardDefaults.cardColors(containerColor = colors.cardBg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(0.5.dp, colors.outlineVariant)
-    ) {
+    // 同样统一为玻璃卡片，避免「说明卡是白块、相邻卡是半透明」的割裂
+    WxCard {
         Column {
             // 标题行：点整行切换展开 / 收起
             Row(

@@ -64,6 +64,7 @@ class ThemeActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        LegacyThemeSync.applyNightMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_theme)
         settings = GroupStore.getSettings(this)
@@ -170,13 +171,13 @@ class ThemeActivity : AppCompatActivity() {
     }
 
     private fun applyNightMode() {
-        AppCompatDelegate.setDefaultNightMode(
-            when (settings.darkMode) {
-                GroupTheme.Mode.LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
-                GroupTheme.Mode.DARK -> AppCompatDelegate.MODE_NIGHT_YES
-                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
-            }
-        )
+        // 只改本页的深浅色（localNightMode）：原来的 setDefaultNightMode 是进程级的，
+        // 会把后面的 Compose 主界面一起重建 —— 在这页切主题时表现为「闪一下、滚动位置丢失」
+        delegate.localNightMode = when (settings.darkMode) {
+            GroupTheme.Mode.LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+            GroupTheme.Mode.DARK -> AppCompatDelegate.MODE_NIGHT_YES
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
     }
 
     // ==================================================================================

@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -21,8 +23,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,12 +35,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.wxgroup.reborn.ui.theme.GlassCard
 import io.github.wxgroup.reborn.ui.theme.LocalAppColors
+import io.github.wxgroup.reborn.ui.theme.glassFillBrush
 import io.github.wxgroup.reborn.ui.theme.WxShape
 import io.github.wxgroup.reborn.ui.theme.WxSize
 import io.github.wxgroup.reborn.ui.theme.WxSpace
@@ -54,24 +60,24 @@ import io.github.wxgroup.reborn.ui.theme.WxSpace
  * ══════════════════════════════════════════════════════════════════════════════ */
 
 /**
- * 统一卡片容器。
+ * 统一卡片容器（Liquid Glass 材质）。
  *
- * 全项目卡片的形状 / 描边 / 无阴影策略都在这里，避免各页面写出四种微差的圆角。
- * [toned] 给需要一点强调的卡片（如状态卡）的边框染色，不必各处自己 copy(alpha)。
+ * 全项目卡片的形状 / 半透明填充 / 高光描边 / 柔阴影策略都在这里，
+ * 避免各页面写出四种微差的圆角或背景。视觉细节见 [GlassCard]（半透明渐变 + 高光描边，
+ * 不用实时模糊，性能安全）。[containerColor] 仅在需要纯色块（如强调）时传，
+ * 默认走玻璃渐变。
  */
 @Composable
 fun WxCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = LocalAppColors.current.cardBg,
-    borderColor: Color = LocalAppColors.current.outlineVariant,
+    containerColor: Color? = null,
+    borderColor: Color = LocalAppColors.current.glassBorder,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = WxShape.card,
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = WxSize.elevationNone),
-        border = BorderStroke(WxSize.strokeCard, borderColor),
+    GlassCard(
+        modifier = modifier,
+        fill = containerColor?.let { Brush.linearGradient(listOf(it, it)) } ?: glassFillBrush(),
+        borderColor = borderColor,
         content = content
     )
 }
@@ -81,6 +87,9 @@ fun WxCard(
  *
  * ⚠️ 状态**不能只靠颜色传达** —— 色弱用户在绿/红之间几乎分不出差别。
  * 所以每个状态都配了形状明确的图标（✓ / ! / i）和文字，颜色只是第三重冗余。
+ *
+ * ⚠️ **只用于真状态**（可用 / 已匹配 / 未就绪…）。
+ * 版本号、时间这类「取值」一律走纯文本 —— 满屏绿胶囊会让整张卡片失去重点。
  *
  * @param level 语义级别：ok / warn / error / neutral
  */
@@ -92,10 +101,10 @@ fun StatusPill(
 ) {
     val colors = LocalAppColors.current
     val (fg, bg, icon) = when (level) {
-        StatusLevel.OK -> Triple(colors.success, colors.success.copy(alpha = 0.14f), Icons.Rounded.CheckCircle)
-        StatusLevel.WARN -> Triple(colors.warning, colors.warning.copy(alpha = 0.16f), Icons.Rounded.Info)
-        StatusLevel.ERROR -> Triple(colors.error, colors.error.copy(alpha = 0.14f), Icons.Rounded.ErrorOutline)
-        StatusLevel.NEUTRAL -> Triple(colors.textSecondary, colors.textSecondary.copy(alpha = 0.14f), Icons.Rounded.Info)
+        StatusLevel.OK -> Triple(colors.success, colors.success.copy(alpha = 0.12f), Icons.Rounded.CheckCircle)
+        StatusLevel.WARN -> Triple(colors.warning, colors.warning.copy(alpha = 0.14f), Icons.Rounded.Info)
+        StatusLevel.ERROR -> Triple(colors.error, colors.error.copy(alpha = 0.12f), Icons.Rounded.ErrorOutline)
+        StatusLevel.NEUTRAL -> Triple(colors.textSecondary, colors.textSecondary.copy(alpha = 0.12f), Icons.Rounded.Info)
     }
     Surface(
         modifier = modifier,
@@ -103,13 +112,24 @@ fun StatusPill(
         color = bg,
         contentColor = fg
     ) {
+        // 胶囊整体压到 20dp 高：图标 11dp、字 11sp，比原来小一圈，
+        // 这样右侧状态不会在视觉上压过左侧的标签。
         Row(
-            modifier = Modifier.padding(horizontal = WxSpace.sm, vertical = WxSpace.xxs),
+            modifier = Modifier.padding(start = 7.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(WxSpace.xs))
-            Text(text = text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(11.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = text,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
@@ -117,57 +137,132 @@ fun StatusPill(
 /** [StatusPill] 的语义级别 */
 enum class StatusLevel { OK, WARN, ERROR, NEUTRAL }
 
+/** 语义级别 → 语义色（图标 / 圆点 / 强调文字共用同一份映射） */
+@Composable
+fun StatusLevel.color(): Color {
+    val c = LocalAppColors.current
+    return when (this) {
+        StatusLevel.OK -> c.success
+        StatusLevel.WARN -> c.warning
+        StatusLevel.ERROR -> c.error
+        StatusLevel.NEUTRAL -> c.textSecondary
+    }
+}
+
 /**
- * 键值行：左标签 + 右取值（可带状态标签）。
- * 用于状态仪表盘的明细格里，保证标签与取值的对齐方式全局一致。
+ * 键值行：左标签（可带详情）+ 右取值（纯文本或状态标签）。
+ *
+ * ── 布局规则（首页五行严格共用）──
+ * · 行高下限 [WxSize.rowMeta]，所有行由同一套 padding 与对齐决定，不会各行一个高度；
+ * · 左侧图标 18dp 固定宽，标签因此全部左对齐在同一条竖线上；
+ * · 右侧取值右对齐，与标签之间至少留 12dp，**永不相接**；
+ * · 详情（[detail]）放在标签正下方、左对齐，**不贴右边缘** ——
+ *   原先它挂在右侧取值下面，长文本会一直顶到卡片边，看起来像溢出。
+ *
+ * @param level 非空时右侧渲染语义胶囊；为空则渲染普通文本（版本号、时间走这条）
+ * @param detail 标签下方的补充说明，最多两行
+ * @param dotColor 普通文本取值前的小圆点（用「运行中」这类活跃状态，比胶囊轻）
  */
 @Composable
 fun MetaRow(
     label: String,
     value: String,
     level: StatusLevel? = null,
-    shortText: String? = null
+    detail: String? = null,
+    icon: ImageVector? = null,
+    dotColor: Color? = null,
+    modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = WxSpace.lg, vertical = WxSpace.md),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.textSecondary
-        )
-        Spacer(Modifier.weight(1f))
-        if (shortText != null) {
+    // 详情挂在 Row **外面**：
+    // 放进左列会让整行变高，右侧状态胶囊随「两行内容」垂直居中而错位；
+    // 放外面后 Row 恒为单行高度，胶囊严格与标签同轴，五行行高也完全一致。
+    val detailIndent = if (icon != null) {
+        WxSpace.cardPadH + WxSize.iconRow + WxSpace.gapIconText
+    } else {
+        WxSpace.cardPadH
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = WxSize.rowMeta)
+                .padding(horizontal = WxSpace.cardPadH),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(WxSize.iconRow)
+                )
+                Spacer(Modifier.width(WxSpace.gapIconText))
+            }
             Text(
-                text = shortText,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textPrimary,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.width(WxSpace.sm))
-        }
-        if (level != null) {
-            StatusPill(text = value, level = level)
-        } else {
-            Text(
-                text = value,
+                text = label,
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.textPrimary
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(WxSpace.md))
+            when {
+                level != null -> StatusPill(text = value, level = level)
+                else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (dotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(WxShape.pill)
+                                .background(dotColor)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (!detail.isNullOrEmpty()) {
+            Text(
+                text = detail,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = colors.textSecondary.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(
+                    start = detailIndent,
+                    end = WxSpace.cardPadH,
+                    bottom = WxSpace.sm
+                )
             )
         }
     }
 }
 
-/** 卡片内的分隔线：缩进到文字起点，右侧留边（iOS 列表习惯） */
+/**
+ * 卡片内的分隔线。
+ *
+ * 默认缩进到卡片内边距（12dp），与卡片里的文字块同宽；
+ * 传 [startIndent] 可以让它对齐到「图标之后」的文字起点（iOS 列表习惯）。
+ */
 @Composable
-fun HairlineDivider(modifier: Modifier = Modifier) {
+fun HairlineDivider(
+    modifier: Modifier = Modifier,
+    startIndent: Dp = WxSpace.cardPadH,
+    endIndent: Dp = WxSpace.cardPadH
+) {
     val colors = LocalAppColors.current
     HorizontalDivider(
-        modifier = modifier.padding(horizontal = WxSpace.lg),
+        modifier = modifier.padding(start = startIndent, end = endIndent),
         thickness = WxSize.strokeCard,
         color = colors.outlineVariant
     )
@@ -307,7 +402,7 @@ fun WxSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
         colors = SwitchDefaults.colors(
             checkedThumbColor = colors.onPrimary,
             checkedTrackColor = colors.primary,
-            uncheckedThumbColor = colors.cardBg,
+            uncheckedThumbColor = colors.controlThumb,
             uncheckedTrackColor = colors.textSecondary.copy(alpha = 0.35f),
             uncheckedBorderColor = Color.Transparent
         )

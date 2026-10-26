@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material3.Icon
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -276,10 +278,33 @@ private fun ThemeCard(
 
     WxCard(
         modifier = Modifier.clickableOnce(onClick = onClick),
-        borderColor = if (selected) primary else colors.outlineVariant
+        borderColor = if (selected) primary else colors.glassBorder
     ) {
         Column(modifier = Modifier.padding(WxSpace.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // 渐变主题图标块：主色 → 强调色，强调「这是一套配色」
+                Box(
+                    modifier = Modifier
+                        .size(WxSize.themeTile)
+                        .clip(WxShape.tile)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    primary,
+                                    Color(GroupTheme.blend(palette.accent, 0xFF000000.toInt(), 0.12f))
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = Color(GroupTheme.onColorFor(palette.primary)),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(WxSpace.md))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = theme.label,
@@ -287,12 +312,27 @@ private fun ThemeCard(
                         color = colors.textPrimary,
                         fontWeight = FontWeight.Medium
                     )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = if (selected) stringResource(R.string.theme_in_use) else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = primary
-                    )
+                    Spacer(Modifier.height(2.dp))
+                    if (selected) {
+                        Text(
+                            text = stringResource(R.string.theme_in_use),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = primary
+                        )
+                    } else {
+                        // 未选中时用小色板点阵代替文字说明，直观展示配色基调
+                        Row(horizontalArrangement = Arrangement.spacedBy(WxSpace.xs)) {
+                            theme.swatches.take(5).forEach { sw ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(sw))
+                                        .border(WxSize.strokeCard, colors.outlineVariant, CircleShape)
+                                )
+                            }
+                        }
+                    }
                 }
                 if (selected) {
                     Box(
