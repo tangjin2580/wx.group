@@ -439,7 +439,7 @@ object GroupStore {
                     arrayOf("su", "-c", "touch $TMP_SIGNATURE && chmod 666 $TMP_SIGNATURE")
                 )
                 p.outputStream.close()
-                p.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+                io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
             }
             if (atomicWriteText(f, json)) {
                 makeWorldReadable(TMP_SIGNATURE)
@@ -776,7 +776,7 @@ object GroupStore {
             .joinToString(" ; ") { "rm -f $it ; umask 000 ; touch $it" }
         val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
         p.outputStream.close()
-        val ok = p.waitFor() == 0
+        val ok = io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
         // 兜底：部分 ROM 上 chmod 可用，再补一次（微信/模块 App 不是文件 owner 时 Os.chmod 会失败，忽略）
         if (ok) {
             for (it in listOf(TMP_GROUPS, TMP_SETTINGS, RunLog.TMP_LOG, TMP_SIGNATURE)) {

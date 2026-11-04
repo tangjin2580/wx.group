@@ -173,7 +173,7 @@ object SignatureAnalyzer {
     private fun suExec(cmd: String, timeoutMs: Long = 15_000): Pair<Boolean, String> = try {
         val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
         p.outputStream.close()
-        val ok = p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        val ok = io.github.wxgroup.reborn.util.ProcessCompat.waitFor(p, timeoutMs)
         if (!ok) {
             p.destroy()
             false to "超时"

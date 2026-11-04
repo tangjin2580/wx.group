@@ -54,7 +54,7 @@ internal fun ConversationGroupHook.installContextMenuHook(loader: ClassLoader, s
             clazz, md.methodName, *paramClasses.requireNoNulls(),
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (param.method.name == "onCreateContextMenu") injectGroupMenu(param)
+                    if (param.method?.name == "onCreateContextMenu") injectGroupMenu(param)
                 }
 
             }

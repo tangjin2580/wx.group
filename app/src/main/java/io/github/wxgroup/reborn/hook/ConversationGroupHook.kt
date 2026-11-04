@@ -580,7 +580,7 @@ class ConversationGroupHook {
     internal fun invokeOriginal(param: MethodHookParam): Any? = try {
         param.invokeOriginal()
     } catch (t: Throwable) {
-        log("invokeOriginal 失败: ${param.method.name} -> ${t.message}")
+        log("invokeOriginal 失败: ${param.method?.name ?: "?"} -> ${t.message}")
         null
     }
 

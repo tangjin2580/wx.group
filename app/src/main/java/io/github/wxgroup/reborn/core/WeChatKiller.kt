@@ -27,8 +27,8 @@ object WeChatKiller {
         val killedBySu = try {
             val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $WECHAT_PACKAGE"))
             p.outputStream.close()
-            p.waitFor()
-            p.exitValue() == 0
+            // su 等 root 授权最多 8s；兼容 API 24/25（无 waitFor(timeout)）
+            io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
         } catch (_: Throwable) {
             false
         }

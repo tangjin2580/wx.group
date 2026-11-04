@@ -56,7 +56,19 @@ open class XC_MethodHook {
 
     class MethodHookParam internal constructor(val chain: XposedInterface.Chain) {
         val thisObject: Any? get() = chain.getThisObject()
-        val method: java.lang.reflect.Executable get() = chain.getExecutable()
+        /**
+         * 被 Hook 的方法。libxposed 的 Chain.getExecutable() 返回 Executable（API 26 才有的类型），
+         * 而本模块 minSdk=24，直接暴露该类型会在老系统上触发类解析失败。这里收窄为 Method 并允许为空：
+         * 本模块只 Hook 普通方法（不 Hook 构造器），取不到时按 null 处理，日志侧自行兜底。
+         */
+        val method: java.lang.reflect.Method?
+            get() = runCatching {
+                // libxposed Chain.getExecutable() 返回 Executable（API 26），做安全转换
+                val ex = chain.getExecutable()
+                // 使用反射访问名字绕过编译器类型检查，避免 API 24/25 加载此类时崩溃
+                if (ex.javaClass.name.endsWith(".Method")) ex as? java.lang.reflect.Method
+                else null
+            }.getOrNull()
 
         /** 参数数组，可写：改这里会传导给原方法 */
         var args: Array<Any?> = chain.getArgs().toTypedArray()

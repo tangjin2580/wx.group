@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:android="http://schemas.android.com/apk/res/android">
+<resources xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 模块自身 App（设置/分组管理/签名编辑/排序）用的主题。
          仅作用于模块 App 的 Activity；不影响注入到微信的 Hook 代码。
@@ -35,7 +36,8 @@
     <!-- 浅色：状态栏 / 导航栏是浅底 → 图标用深色 -->
     <style name="AppTheme" parent="AppTheme.Base">
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <!-- API 27+: 浅色导航栏图标用深色 -->
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
     </style>
 
     <!-- 设置页：自带顶部应用栏（标题 + 版本），所以去掉系统 ActionBar，

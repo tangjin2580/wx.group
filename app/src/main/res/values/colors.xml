@@ -8,6 +8,7 @@
     <!-- 品牌 -->
     <color name="wg_brand">#FF07C160</color>
     <color name="wg_brand_strong">#FF059669</color>
+    <!-- 预留用于主题扩展 -->
     <color name="wg_brand_tint">#FFE8F8EF</color>
     <color name="wg_brand_on_tint">#FF059669</color>
     <color name="wg_ripple_on_brand">#33FFFFFF</color>
