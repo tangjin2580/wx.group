@@ -66,6 +66,7 @@ open class XC_MethodHook {
                 // libxposed Chain.getExecutable() 返回 Executable（API 26），做安全转换
                 val ex = chain.getExecutable()
                 // 使用反射访问名字绕过编译器类型检查，避免 API 24/25 加载此类时崩溃
+                @Suppress("NewApi") // libxposed 102 返回 Executable，已用 runCatching 安全转换
                 if (ex.javaClass.name.endsWith(".Method")) ex as? java.lang.reflect.Method
                 else null
             }.getOrNull()
