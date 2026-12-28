@@ -4,7 +4,7 @@
 
 在微信会话列表顶部插入**可点开的收纳组行**，点进去就是一个二级页面，只显示这个组的成员会话；返回键回到上一级，效果类似微信自带的「折叠的群聊」。
 
-**当前版本 v1.6.0** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
+**当前版本 v1.6.1** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
 
 ## 特性
 
@@ -204,6 +204,12 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 ---
 
 ## 更新日志
+
+### v1.6.1（2026-12-28）
+
+- **「分组已读」自适应解析**：微信更新后 `ConversationStorage` 的 DI 混淆名（`pp0.i1` / `gp0.j1`、`po3.c4` / `tn3.c4`、`l4.b0` 等）会整体重排，导致已读失效。现在保留已知 DI 快速路径，同时在落空时后台用 DexKit 以不混淆的日志 TAG `MicroMsg.ConversationStorage` 锚定存储类，结构反查 holder / DI 定位器 / 已读方法并反射校验，无需手填新版本混淆名即可自愈；只调用含 `unReadCount` 强证据的 `boolean(String)` 方法，不盲试其它同签名方法。
+- 同步合入此前积压的 API 24/25 兼容性修复与权限补全、审计文档。
+- `compileDebugKotlin` / `assembleRelease` 均通过。
 
 ### v1.6.0（2026-10-26）
 
