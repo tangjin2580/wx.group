@@ -5,6 +5,8 @@ import io.github.wxgroup.reborn.xp.XposedHelpers
 import org.luckypray.dexkit.DexKitBridge
 import java.io.File
 import java.lang.reflect.Modifier
+import java.util.ArrayDeque
+import java.util.LinkedHashSet
 
 /**
  * 「分组已读」—— 把某个分组里所有未读会话标为已读。
@@ -14,29 +16,33 @@ import java.lang.reflect.Modifier
  * 只改内存字段，角标当场会消失，但下一次列表刷新 / 冷启动就会从 DB 读回旧值，
  * 底部「微信」tab 的红点也不会消 —— 看起来就是「点了没用」。
  *
- * 所以走微信自己的 `ConversationStorage` 的「标为已读」方法（8.0.79 = `l4.b0(String)`）：
+ * 所以走微信自己的 `ConversationStorage` 的「标为已读」方法（8.0.79/8.0.80 = `b0(String)`）：
  * 它就是把 unReadCount / unReadMuteCount / atCount / UnReadInvite 四个列清零并写库，
  * 然后通知存储观察者。会话列表长按 →「标为已读」调用的就是它，
  * 所以行为和用户手动操作**完全一致**，顺带满足「其它端同步已读」。
  *
  * ── 为什么必须自适应 ───────────────────────────────────────────────────
  * DI 定位器 / 服务类 / 存储类 / 已读方法名全是混淆名，微信每次更新都会重排：
- *     8.0.80（3204，本次实测）：fr0.j1.v(lq3.c4) → h2 → Kj() → m4.b0
+ *     8.0.80（3204，实测）：fr0.j1.v(lq3.c4) → h2 → Kj() → m4.b0
  *     3200 渠道包（8.0.79）：pp0.i1.v(po3.c4) → h2 → Bj() → l4.b0
  *     稳定包 / 补丁包（8.0.78/79）：gp0.j1.v(tn3.c4) → h2 → ej() → l4.b0
  *     base.apk：pq0.i1.v(mp3.c4) → h2 → Bj() → l4.b0
  * 硬编码候选一过时，整条链就断，表现为「当前微信版本不支持直接标记已读」。
  *
- * 所以这里改成两级：
- *   1. **快速路径**：沿用已知 DI 候选（老版本零开销，行为与之前完全一致）；
- *   2. **自适应兜底**：快速路径全落空时，后台用 DexKit 扫 base.apk + Tinker patch dex，
- *      以**不参与混淆的日志 tag「MicroMsg.ConversationStorage」**锚定存储类，
- *      再按结构特征反查「无参返回存储类的 holder」「static v(Class) 的 DI 定位器」
- *      以及「方法体内出现 unReadCount 的 boolean(String)」已读方法，
- *      最后在运行时反射校验并拿实例。
- *      解析成功会把完整链路打进日志，方便日后把新版本候选固化回快速路径。
+ * 所以这里分两级：
+ *   1. **快速路径**：已知 DI 候选直接反射拿实例（老版本零开销）；
+ *   2. **全链路自适应**：快速路径落空（或冷启动时发现 DI 定位器类名已变）时，
+ *      后台用 DexKit 扫 base.apk + Tinker patch dex，**不依赖任何硬编码混淆名**：
+ *      - 以不参与混淆的日志 TAG `MicroMsg.ConversationStorage` 锚定存储类；
+ *      - 以「同时含 unReadCount + unReadMuteCount 的 boolean(String)」锁定**标已读**
+ *        方法（只含 unReadCount 的可能是「标未读」，例如 8.0.80 的 `m4.T`，绝不能盲调）；
+ *      - 反查「无参 + 返回存储类」的 holder getter；
+ *      - 反查全 dex 的 `static v(Class)` DI 定位器及其返回类型；
+ *      - 运行时用 holder 继承链上的接口去试探 `v(Class)`（8.0.80 = `lq3.c4`），
+ *        逐层校验「定位器返回类型 ⊇ 接口 ⊇ holder → getter → 存储类」，
+ *        全链通过后才缓存实例与已读方法。
  *
- * 自适应结果缓存在 [storageRef] / [resolvedMarkMethods]，一次进程生命周期只扫一次。
+ * 自适应结果缓存在 [storageRef] / [resolvedChain]，一次进程生命周期只扫一次。
  */
 private const val STORAGE_HOLDER_LEGACY = "com.tencent.mm.model.c"
 private const val MARK_READ_METHOD = "b0"
@@ -44,7 +50,11 @@ private const val MARK_READ_METHOD = "b0"
 /** 微信 ConversationStorage 内部固定的日志 TAG —— 字符串常量，不参与混淆，是最稳的锚点 */
 private const val STORAGE_LOG_TAG = "MicroMsg.ConversationStorage"
 
-/** 已知 DI 定位器候选（8.0.78~8.0.80 实测；仅用于快速路径） */
+/** 标已读方法必写的两个 DB 列；「标未读」只写 unReadCount，因此二者同时出现才是强证据 */
+private const val UNREAD_COLUMN = "unReadCount"
+private const val UNREAD_MUTE_COLUMN = "unReadMuteCount"
+
+/** 已知 DI 定位器候选（8.0.78~8.0.80 实测；仅用于快速路径，不是自适应的前提） */
 private val DI_RESOLVERS = listOf("fr0.j1", "pp0.i1", "pq0.i1", "gp0.j1")
 private val FOUNDATION_SERVICES = listOf("lq3.c4", "po3.c4", "mp3.c4", "tn3.c4")
 
@@ -58,41 +68,61 @@ private val FOUNDATION_SERVICES = listOf("lq3.c4", "po3.c4", "mp3.c4", "tn3.c4")
 private var storageResolveFailedAt = 0L
 private const val RESOLVE_RETRY_MS = 30_000L
 
+/** 自适应反查确认的完整 DI 链；非空时「已读」直接走这条链 */
+private data class ResolvedChain(
+    val resolver: String,
+    val service: String,
+    val holder: String,
+    val getter: String,
+    val storage: String,
+    val markMethods: List<String>
+)
+
+/** DexKit 反查出的 holder getter：holderClass.getterName() -> storageClass */
+private data class HolderGetter(
+    val holderClass: String,
+    val getterName: String,
+    val storageClass: String
+)
+
+/** DexKit 反查出的 DI 定位器：className.v(Class): returnType */
+private data class ResolverInfo(
+    val className: String,
+    val returnType: String
+)
+
 /**
  * 自适应反查的中间结论（只由后台线程构造，主线程只读）。
  *
- * @property storageClasses 含 [STORAGE_LOG_TAG] 的类名；优先 com.tencent.mm.storage 包
- * @property confidentMark  强证据已读方法（方法体含 "unReadCount" 的 boolean(String)）
- * @property weakMark       弱证据候选（存储类里所有 boolean(String)；仅打日志，不盲调）
- * @property holderGetters  「无参 + 返回存储类」的方法：(声明类, 方法名)
- * @property resolvers      「static v(Class)」的 DI 定位器候选类名
+ * @property storageClasses 含 [STORAGE_LOG_TAG] 的类名；按结构证据强度排序
+ * @property markByClass    强证据已读方法（同时含 unReadCount + unReadMuteCount），按存储类分组
+ * @property weakMarkByClass 仅诊断：含 unReadCount 的其它 boolean(String)（可能是「标未读」，绝不盲调）
+ * @property holderGetters  「无参 + 返回存储类」的方法
+ * @property resolvers      「static v(Class)」的 DI 定位器及其返回类型
  */
 private data class DynamicPlan(
     val storageClasses: List<String> = emptyList(),
-    val confidentMark: List<String> = emptyList(),
-    val weakMark: List<String> = emptyList(),
-    val holderGetters: List<Pair<String, String>> = emptyList(),
-    val resolvers: List<String> = emptyList()
+    val markByClass: Map<String, List<String>> = emptyMap(),
+    val weakMarkByClass: Map<String, List<String>> = emptyMap(),
+    val holderGetters: List<HolderGetter> = emptyList(),
+    val resolvers: List<ResolverInfo> = emptyList()
 )
 
 /** 后台自适应反查是否已启动；成功拿到实例后置 false */
 @Volatile
 private var dynamicResolveStarted = false
 
-/**
- * 自适应反查确认的已读方法候选（按可信度排序）；空 = 沿用 [MARK_READ_METHOD]。
- * 只装强证据候选，避免盲试存储类里「删除会话」等同样返回 boolean(String) 的方法。
- */
+/** 自适应反查确认的完整链路（含已读方法）；空 = 沿用 [MARK_READ_METHOD] */
 @Volatile
-private var resolvedMarkMethods: List<String> = emptyList()
+private var resolvedChain: ResolvedChain? = null
 
 /**
  * 取微信 ConversationStorage 实例；拿不到返回 null。
  *
  * 解析顺序：
- *   1. 已知 DI 快速路径：`<resolver>.v(<foundation service>)` → h2 → `Bj()` / `ej()`
+ *   1. 已知 DI 快速路径：`<resolver>.v(<foundation service>)` → holder → `Bj()` / `ej()` / `Kj()`
  *   2. 老版本兜底：`com.tencent.mm.model.c.Yp()`（6.x/7.x 的写法）
- *   3. 新版本自适应：后台 DexKit 结构反查 + 运行时反射校验（首次可能需等几秒）
+ *   3. 新版本自适应：后台 DexKit 全链路结构反查 + 运行时接口校验（首次可能需等几秒）
  */
 internal fun ConversationGroupHook.conversationStorage(): Any? {
     storageRef?.let { return it }
@@ -152,6 +182,27 @@ internal fun ConversationGroupHook.conversationStorage(): Any? {
     return null
 }
 
+/**
+ * 微信启动时预检：已知 DI 定位器一个都不存在，说明这版混淆名整体换了，
+ * 直接后台启动自适应反查，等用户点「已读」时通常已经就绪。
+ * 已知版本则零额外开销。
+ */
+internal fun ConversationGroupHook.proactiveStorageResolve(loader: ClassLoader) {
+    if (storageRef != null || dynamicResolveStarted || resolvedChain != null) return
+    val known = DI_RESOLVERS.any { r ->
+        try {
+            Class.forName(r, false, loader)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    if (!known) {
+        log("ConversationStorage: 未找到已知 DI 定位器，提前启动自适应反查")
+        startDynamicStorageResolve(loader)
+    }
+}
+
 /** 在微信的 DI 定位器上找 `static v(Class)` */
 private fun findClassResolver(rc: Class<*>): java.lang.reflect.Method? {
     val candidates = try {
@@ -159,11 +210,10 @@ private fun findClassResolver(rc: Class<*>): java.lang.reflect.Method? {
     } catch (t: Throwable) {
         return null
     }
-    val m = candidates.firstOrNull {
-        it.name == "v" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Class::class.java
-    } ?: return null
-    m.isAccessible = true
-    return m
+    return candidates.firstOrNull {
+        Modifier.isStatic(it.modifiers) &&
+            it.name == "v" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Class::class.java
+    }?.apply { isAccessible = true }
 }
 
 /**
@@ -196,7 +246,7 @@ private fun callStorageGetter(holder: Any?): Any? {
 // ==================================================================================
 
 /**
- * 启动后台反查。只跑一次；扫完自动把 [storageRef] 与 [resolvedMarkMethods] 填好，
+ * 启动后台反查。只跑一次；扫完自动把 [storageRef] 与 [resolvedChain] 填好，
  * 之后所有「已读」点击走微信原生路径，与 8.0.79 行为一致。
  */
 private fun ConversationGroupHook.startDynamicStorageResolve(loader: ClassLoader) {
@@ -221,10 +271,10 @@ private fun resolveStorageByStructure(hook: ConversationGroupHook, loader: Class
         }
 
         val storageClasses = LinkedHashSet<String>()
-        val markByName = LinkedHashSet<String>()
-        val markWithUnread = LinkedHashSet<String>()
-        val holderGetters = LinkedHashMap<String, String>() // holderClass -> getterName
-        val resolvers = LinkedHashSet<String>()
+        val strongByClass = LinkedHashMap<String, LinkedHashSet<String>>()
+        val weakByClass = LinkedHashMap<String, LinkedHashSet<String>>()
+        val holderGetters = ArrayList<HolderGetter>()
+        val resolvers = LinkedHashSet<ResolverInfo>()
 
         for (path in apkPaths) {
             try {
@@ -235,107 +285,121 @@ private fun resolveStorageByStructure(hook: ConversationGroupHook, loader: Class
                         matcher { usingStrings(STORAGE_LOG_TAG) }
                     }.forEach { storageClasses.add(it.name) }
 
-                    // ② 已读方法候选：存储类里所有 boolean(String)
-                    //    （先按包粗筛，运行时再用 storageClasses 过滤，避免 API 差异）
-                    val pkgs = storageClasses
-                        .mapNotNull { it.substringBeforeLast('.').takeIf { p -> p.startsWith("com.tencent.mm") } }
-                        .distinct()
-                    for (pkg in pkgs) {
-                        bridge.findMethod {
-                            searchPackages(pkg)
-                            matcher {
-                                paramTypes("java.lang.String")
-                                returnType = "boolean"
-                            }
-                        }.forEach { m ->
-                            if (m.declaredClassName in storageClasses) markByName.add(m.name)
-                        }
-                    }
-
-                    // ③ 强证据：方法体内出现 "unReadCount" 的 boolean(String)
+                    // ② 强证据「标已读」：boolean(String) + 同时写 unReadCount / unReadMuteCount
+                    //    ⚠️ 只含 unReadCount 的方法可能是「标未读」（8.0.80 的 m4.T 就把
+                    //       unReadCount 置 1），必须两个列同时出现才允许自动调用。
                     bridge.findMethod {
                         searchPackages("com.tencent.mm")
                         matcher {
+                            paramCount(1)
                             paramTypes("java.lang.String")
                             returnType = "boolean"
-                            usingStrings("unReadCount")
+                            usingStrings(UNREAD_COLUMN, UNREAD_MUTE_COLUMN)
                         }
                     }.forEach { m ->
-                        if (m.declaredClassName in storageClasses) markWithUnread.add(m.name)
+                        if (m.declaredClassName in storageClasses) {
+                            strongByClass.getOrPut(m.declaredClassName) { LinkedHashSet() }.add(m.name)
+                        }
+                    }
+
+                    // ③ 弱证据仅打日志，供日后诊断，绝不盲调
+                    bridge.findMethod {
+                        searchPackages("com.tencent.mm")
+                        matcher {
+                            paramCount(1)
+                            paramTypes("java.lang.String")
+                            returnType = "boolean"
+                            usingStrings(UNREAD_COLUMN)
+                        }
+                    }.forEach { m ->
+                        if (m.declaredClassName in storageClasses) {
+                            weakByClass.getOrPut(m.declaredClassName) { LinkedHashSet() }.add(m.name)
+                        }
                     }
 
                     // ④ holder getter：无参 + 返回存储类
+                    //    ⚠️ 用 paramCount(0)；DexKit 的 paramTypes() 空参并不限制参数个数。
                     for (sc in storageClasses) {
                         bridge.findMethod {
                             searchPackages("com.tencent.mm")
                             matcher {
-                                paramTypes()
+                                paramCount(0)
                                 returnType = sc
                             }
                         }.forEach { m ->
                             if (m.declaredClassName.startsWith("com.tencent.mm")) {
-                                holderGetters.putIfAbsent(m.declaredClassName, m.name)
+                                holderGetters.add(HolderGetter(m.declaredClassName, m.name, sc))
                             }
                         }
                     }
 
-                    // ⑤ DI 定位器：static v(Class)
-                    //    ⚠️ 不能限定 com.tencent.mm 包 —— 8.0.80 的定位器是 fr0.j1，
-                    //    混淆顶层包名每版都会变，必须全 dex 搜，靠运行时返回类型校验裁决。
+                    // ⑤ DI 定位器：全 dex 搜 static v(Class)，记录其返回类型（如 kr0.a）
+                    //    ⚠️ 不能限定 com.tencent.mm 包 —— 8.0.80 的定位器是顶层包 fr0.j1，
+                    //    混淆顶层包名每版都会变；靠运行时「返回类型 ⊇ holder 接口」裁决。
                     bridge.findMethod {
                         matcher {
                             name = "v"
+                            paramCount(1)
                             paramTypes("java.lang.Class")
                         }
-                    }.forEach { resolvers.add(it.declaredClassName) }
+                    }.forEach { m ->
+                        if (Modifier.isStatic(m.modifiers)) {
+                            resolvers.add(ResolverInfo(m.declaredClassName, m.returnTypeName))
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 hook.log("自适应已读: 扫描 $path 失败: ${t.javaClass.simpleName}: ${t.message}")
             }
         }
 
-        // 存储类按「com.tencent.mm.storage 包优先」排序，避免命中同字符串的日志包装类
+        // 存储类按结构证据排序：有强证据已读方法 > 是 holder getter 的返回类型 >
+        // com.tencent.mm.storage 包 > 类名短
+        val getterTargets = holderGetters.map { it.storageClass }.toSet()
         val sortedStorage = storageClasses.sortedWith(
             compareBy(
+                { !strongByClass.containsKey(it) },
+                { it !in getterTargets },
                 { !it.startsWith("com.tencent.mm.storage.") },
                 { it.length }
             )
         )
-        // 已读方法按可信度排序：有 unReadCount 字符串 > b0 > 名字含 read > 其它
-        fun rank(names: Collection<String>) = names.sortedWith(
+        fun rank(names: Collection<String>, strong: Set<String>) = names.sortedWith(
             compareBy(
-                { !markWithUnread.contains(it) },
+                { it !in strong },
                 { it != MARK_READ_METHOD },
                 { !it.contains("read", ignoreCase = true) },
                 { it }
             )
         )
-        val confident = rank(markWithUnread)
-        val weak = rank(markByName)
+        val markByClass = strongByClass.mapValues { entry -> rank(entry.value, entry.value.toSet()) }
+        val weakMark = weakByClass.values.flatten().distinct()
         val plan = DynamicPlan(
             storageClasses = sortedStorage,
-            confidentMark = confident,
-            weakMark = weak,
-            holderGetters = holderGetters.toList(),
+            markByClass = markByClass,
+            weakMarkByClass = weakByClass.mapValues { entry ->
+                rank(entry.value, markByClass[entry.key]?.toSet().orEmpty())
+            },
+            holderGetters = holderGetters.distinct(),
             resolvers = resolvers.toList()
         )
         hook.log(
             "自适应已读: 静态反查 storage=${sortedStorage.take(5)} " +
-                "confidentMark=${confident.take(8)} weakMark=${weak.take(8)} " +
+                "strongMark=$markByClass weakMark=${weakMark.take(8)} " +
                 "holderGetters=${holderGetters.size} resolvers=${resolvers.size}"
         )
 
-        // ⑥ 运行时反射校验：用 DI 定位器真拿到 holder → storage 实例
-        val st = tryResolveStorage(hook, loader, plan)
-        if (st != null) {
-            hook.storageRef = st
-            // 只有强证据才允许自动调用；弱候选只记日志，不盲试未知 boolean(String) 方法
-            if (confident.isNotEmpty()) resolvedMarkMethods = confident
+        // ⑥ 运行时反射校验：定位器 → 服务接口 → holder → getter → 存储类 → 已读方法
+        val chain = tryResolveChain(hook, loader, plan)
+        if (chain != null) {
+            hook.storageRef = chain.instance
+            resolvedChain = chain.info
             storageResolveFailedAt = 0L
             dynamicResolveStarted = false
             hook.log(
-                "ConversationStorage 自适应就绪: ${st.javaClass.name}, " +
-                    "已读方法=${if (confident.isNotEmpty()) confident.take(5) else "沿用 $MARK_READ_METHOD"}（点「已读」即生效）"
+                "ConversationStorage 自适应就绪: ${chain.info.resolver}.v(${chain.info.service}) -> " +
+                    "${chain.info.holder}.${chain.info.getter}() -> ${chain.info.storage}，" +
+                    "已读方法=${chain.info.markMethods}"
             )
         } else {
             hook.log(
@@ -349,6 +413,144 @@ private fun resolveStorageByStructure(hook: ConversationGroupHook, loader: Class
         // 失败也允许下次冷却结束后再试（例如 Tinker 补丁刚加载完）
         if (hook.storageRef == null) dynamicResolveStarted = false
     }
+}
+
+/** 已校验通过的完整链路 + 运行时实例 */
+private data class VerifiedChain(
+    val info: ResolvedChain,
+    val instance: Any
+)
+
+/** 收集类及其所有父类实现的接口（直接接口优先，供 DI 服务类试探） */
+private fun collectInterfaces(cls: Class<*>): List<Class<*>> {
+    val out = ArrayList<Class<*>>()
+    val seen = LinkedHashSet<Class<*>>()
+    val queue = ArrayDeque<Class<*>>()
+    queue.add(cls)
+    while (!queue.isEmpty()) {
+        val c = queue.removeFirst()
+        for (i in c.interfaces) {
+            if (seen.add(i)) {
+                out.add(i)
+                queue.add(i)
+            }
+        }
+        c.superclass?.let { queue.add(it) }
+    }
+    return out
+}
+
+/** 在定位器类上找静态 `v(Class)`，且返回类型与期望一致 */
+private fun findStaticResolver(rc: Class<*>, expectedReturn: Class<*>): java.lang.reflect.Method? =
+    try {
+        rc.methods.firstOrNull {
+            Modifier.isStatic(it.modifiers) &&
+                it.name == "v" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0] == Class::class.java &&
+                it.returnType == expectedReturn
+        }?.apply { isAccessible = true }
+    } catch (_: Throwable) {
+        null
+    }
+
+/** 在 holder 上按名字找无参方法，并校验返回类型 */
+private fun findZeroArgGetter(
+    holderCls: Class<*>,
+    name: String,
+    expectedReturn: Class<*>
+): java.lang.reflect.Method? =
+    try {
+        holderCls.methods.firstOrNull {
+            it.parameterTypes.isEmpty() && it.name == name && it.returnType == expectedReturn
+        }?.apply { isAccessible = true }
+    } catch (_: Throwable) {
+        null
+    }
+
+/** 存储类上是否存在 `(String)boolean` 的指定方法（供无强证据时安全回退） */
+private fun hasBooleanStringMethod(st: Any, name: String): Boolean {
+    var c: Class<*>? = st.javaClass
+    while (c != null) {
+        try {
+            val m = c.getDeclaredMethod(name, String::class.java)
+            if (m.returnType == java.lang.Boolean.TYPE) return true
+        } catch (_: Throwable) {
+        }
+        c = c.superclass
+    }
+    return false
+}
+
+/** 用静态反查得到的候选组合，逐层反射验证并拿到 ConversationStorage 实例 */
+private fun tryResolveChain(
+    hook: ConversationGroupHook,
+    loader: ClassLoader,
+    plan: DynamicPlan
+): VerifiedChain? {
+    if (plan.holderGetters.isEmpty() || plan.resolvers.isEmpty()) return null
+
+    // 预加载定位器及其 v(Class) 返回类型，按「返回类型是接口」优先（8.0.80 = kr0.a）
+    val loadedResolvers = plan.resolvers.mapNotNull { info ->
+        val rc = runCatching { Class.forName(info.className, false, loader) }.getOrNull() ?: return@mapNotNull null
+        val ret = runCatching { Class.forName(info.returnType, false, loader) }.getOrNull() ?: return@mapNotNull null
+        Triple(info, rc, ret)
+    }
+    if (loadedResolvers.isEmpty()) return null
+
+    for (hg in plan.holderGetters) {
+        val holderCls = runCatching { Class.forName(hg.holderClass, false, loader) }.getOrNull() ?: continue
+        val storageCls = runCatching { Class.forName(hg.storageClass, false, loader) }.getOrNull() ?: continue
+        val getter = findZeroArgGetter(holderCls, hg.getterName, storageCls) ?: continue
+        val ifaces = collectInterfaces(holderCls)
+        if (ifaces.isEmpty()) continue
+
+        for ((info, rc, ret) in loadedResolvers) {
+            // v(Class) 的返回类型必须能接纳 holder（8.0.80: kr0.a ⊇ lq3.c4 ⊇ h2）
+            if (!ret.isAssignableFrom(holderCls)) continue
+            val v = findStaticResolver(rc, ret) ?: continue
+
+            // 从 holder 的继承链里取服务接口（如 lq3.c4），逐个传给 v(Class)
+            for (iface in ifaces) {
+                if (iface == ret || !ret.isAssignableFrom(iface)) continue
+                val holder = try {
+                    v.invoke(null, iface)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (!getter.declaringClass.isInstance(holder)) continue
+                val st = try {
+                    getter.invoke(holder)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (st.javaClass.name !in plan.storageClasses) continue
+
+                // 已读方法必须绑定到这个具体存储类；无强证据时只安全回退到已知 b0
+                val strong = plan.markByClass[st.javaClass.name].orEmpty()
+                val marks = strong.ifEmpty {
+                    if (hasBooleanStringMethod(st, MARK_READ_METHOD)) listOf(MARK_READ_METHOD) else emptyList()
+                }
+                if (marks.isEmpty()) {
+                    hook.log("自适应已读: 拿到 ${st.javaClass.name} 但未确认已读方法，跳过")
+                    continue
+                }
+                hook.log("ConversationStorage: 自适应 ${info.className}.v(${iface.name}) -> " +
+                    "${holder.javaClass.name}.${hg.getterName}() -> ${st.javaClass.name}")
+                return VerifiedChain(
+                    ResolvedChain(
+                        resolver = info.className,
+                        service = iface.name,
+                        holder = holder.javaClass.name,
+                        getter = hg.getterName,
+                        storage = st.javaClass.name,
+                        markMethods = marks
+                    ),
+                    st
+                )
+            }
+        }
+    }
+    return null
 }
 
 /** 收集 base.apk 与 Tinker patch dex（与 AdaptiveResolve.kt 同策略） */
@@ -375,58 +577,6 @@ private fun collectStorageDexPaths(hook: ConversationGroupHook): List<String> {
     return out.toList()
 }
 
-/** 用静态反查得到的候选组合，反射验证并拿到 ConversationStorage 实例 */
-private fun tryResolveStorage(
-    hook: ConversationGroupHook,
-    loader: ClassLoader,
-    plan: DynamicPlan
-): Any? {
-    if (plan.holderGetters.isEmpty() || plan.resolvers.isEmpty()) return null
-    for ((holderClassName, getterName) in plan.holderGetters) {
-        val holderCls = try {
-            Class.forName(holderClassName, false, loader)
-        } catch (t: Throwable) {
-            continue
-        }
-        val getter = holderCls.methods.firstOrNull {
-            it.parameterTypes.isEmpty() && it.name == getterName
-        } ?: continue
-        if (getter.returnType.name !in plan.storageClasses) continue
-
-        for (r in plan.resolvers) {
-            val rc = try {
-                Class.forName(r, false, loader)
-            } catch (t: Throwable) {
-                continue
-            }
-            val v = findClassResolver(rc) ?: continue
-            if (!Modifier.isStatic(v.modifiers)) continue
-            // v(Class) 的返回类型应是 holder 本身 / 父类 / 实现的接口
-            val compatible = v.returnType.isAssignableFrom(holderCls) ||
-                holderCls.isAssignableFrom(v.returnType)
-            if (!compatible) continue
-            val serviceCls = v.parameterTypes[0]
-            val holder = try {
-                v.invoke(null, serviceCls)
-            } catch (t: Throwable) {
-                null
-            } ?: continue
-            val st = try {
-                getter.isAccessible = true
-                getter.invoke(holder)
-            } catch (t: Throwable) {
-                null
-            }
-            if (st != null && st.javaClass.name in plan.storageClasses) {
-                hook.log("ConversationStorage: 自适应 $r.v(${serviceCls.name}) -> " +
-                    "${holder.javaClass.name}.$getterName() -> ${st.javaClass.name}")
-                return st
-            }
-        }
-    }
-    return null
-}
-
 /**
  * 把单个会话标为已读（微信原生路径）。
  *
@@ -435,8 +585,9 @@ private fun tryResolveStorage(
  */
 internal fun ConversationGroupHook.markTalkerRead(talker: String, k4: Any? = null): Boolean {
     val st = conversationStorage() ?: return false
-    // 优先用自适应反查收敛出的强证据方法名；未收敛时沿用 8.0.79 的 b0
-    val methods = resolvedMarkMethods.ifEmpty { listOf(MARK_READ_METHOD) }
+    // 优先用自适应反查收敛出的强证据方法（已绑定到 st 的具体存储类）；否则沿用 8.0.79 的 b0
+    val methods = resolvedChain?.markMethods?.ifEmpty { listOf(MARK_READ_METHOD) }
+        ?: listOf(MARK_READ_METHOD)
     for (name in methods) {
         val ok = try {
             XposedHelpers.callMethod(st, name, talker) as? Boolean ?: false
@@ -450,7 +601,7 @@ internal fun ConversationGroupHook.markTalkerRead(talker: String, k4: Any? = nul
             XposedHelpers.setObjectField(k4, fieldName("unread", "field_unReadCount"), 0)
             XposedHelpers.setObjectField(k4, fieldName("unreadMute", "field_unReadMuteCount"), 0)
         }
-        if (resolvedMarkMethods.isEmpty() || name != MARK_READ_METHOD) {
+        if (resolvedChain == null || name != MARK_READ_METHOD) {
             log("已读方法已确认: ${st.javaClass.name}.$name(String) -> true")
         }
         return true
@@ -470,7 +621,7 @@ internal fun ConversationGroupHook.markGroupRead(gid: String) {
         toast(
             appContext,
             if (dynamicResolveStarted) "正在适配当前微信版本，请稍后再点「已读」"
-            else "当前微信版本暂不支持直接标记已读（自适应解析中）"
+            else "当前微信版本暂不支持直接标记已读，请稍后重试"
         )
         return
     }

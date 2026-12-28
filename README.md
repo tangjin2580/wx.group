@@ -209,6 +209,12 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 
 - **微信 8.0.80「分组已读」实测适配**：真机（微信 8.0.80 / versionCode 3204）反查确认 DI 链已变为 `fr0.j1.v(lq3.c4.class) → com.tencent.mm.plugin.messenger.foundation.h2 → Kj() → com.tencent.mm.storage.m4 → b0(String)`，将该链固化进快速路径；`callStorageGetter` 同时兼容 `Kj()` / `ej()` / `Bj()` 与 `.m4` / `.l4` 返回类型。
 - **修复 DexKit DI 定位器搜索范围**：8.0.80 的定位器位于顶层混淆包 `fr0.j1`，原先限定 `com.tencent.mm` 导致 `resolvers=0`；改为全 dex 搜索 `static v(Class)`，靠运行时返回类型兼容性裁决，后续版本混淆包名变化也能自愈。
+- **自适应解析完善（全链路、零硬编码）**：
+  - 存储类按不混淆的日志 TAG `MicroMsg.ConversationStorage` 锚定，DI 定位器全 dex 搜 `static v(Class)`，运行时用 **holder 继承链上的接口** 逐个试探 `v(Class)`（8.0.80 = `lq3.c4`），逐层校验「定位器返回类型 ⊇ 接口 ⊇ holder → getter → 存储类」，全链通过才缓存实例，不再依赖任何硬编码混淆名。
+  - 已读方法判据收紧为**同时写 `unReadCount` 与 `unReadMuteCount`** 的 `boolean(String)`；仅含 `unReadCount` 的方法可能是「标未读」（8.0.80 的 `m4.T` 就把未读置 1），只记录不调用。
+  - 已读方法按具体存储类分组绑定；`paramTypes()` 空参不限制参数个数的坑改用 `paramCount(0)` 规避。
+  - 冷启动发现已知 DI 定位器全不存在时，**提前后台启动自适应**，不等用户第一次点「已读」。
+  - 真机（8.0.80）受控验证：临时清空已知候选后，日志 `ConversationStorage: 自适应 fr0.j1.v(lq3.c4) -> com.tencent.mm.plugin.messenger.foundation.h2.Kj() -> com.tencent.mm.storage.m4`，`已读方法=[b0]`（危险的 `T` 被排除），全链自动走通。
 - 真机日志确认：`ConversationStorage: fr0.j1.v(lq3.c4) -> com.tencent.mm.plugin.messenger.foundation.h2`、`ConversationStorage 已就绪: com.tencent.mm.storage.m4`。
 - `clean assembleRelease testReleaseUnitTest` 通过，23 个单元测试全绿。
 

@@ -556,6 +556,8 @@ class ConversationGroupHook {
         installContextMenuHook(loader, s)
         installContextMenuTrap()   // 8.0.78 起的主力：动态捕获菜单宿主，不依赖签名类名
         installMenuActionHook(loader, s)
+        // 新版本混淆名整体变化时，提前后台反查 ConversationStorage，不等用户第一次点「已读」
+        proactiveStorageResolve(loader)
     }
 
     internal fun toast(ctx: Context?, msg: String) {
