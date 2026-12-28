@@ -4,7 +4,7 @@
 
 在微信会话列表顶部插入**可点开的收纳组行**，点进去就是一个二级页面，只显示这个组的成员会话；返回键回到上一级，效果类似微信自带的「折叠的群聊」。
 
-**当前版本 v1.6.1** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
+**当前版本 v1.6.2** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
 
 ## 特性
 
@@ -204,6 +204,13 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 ---
 
 ## 更新日志
+
+### v1.6.2（2026-12-28）
+
+- **微信 8.0.80「分组已读」实测适配**：真机（微信 8.0.80 / versionCode 3204）反查确认 DI 链已变为 `fr0.j1.v(lq3.c4.class) → com.tencent.mm.plugin.messenger.foundation.h2 → Kj() → com.tencent.mm.storage.m4 → b0(String)`，将该链固化进快速路径；`callStorageGetter` 同时兼容 `Kj()` / `ej()` / `Bj()` 与 `.m4` / `.l4` 返回类型。
+- **修复 DexKit DI 定位器搜索范围**：8.0.80 的定位器位于顶层混淆包 `fr0.j1`，原先限定 `com.tencent.mm` 导致 `resolvers=0`；改为全 dex 搜索 `static v(Class)`，靠运行时返回类型兼容性裁决，后续版本混淆包名变化也能自愈。
+- 真机日志确认：`ConversationStorage: fr0.j1.v(lq3.c4) -> com.tencent.mm.plugin.messenger.foundation.h2`、`ConversationStorage 已就绪: com.tencent.mm.storage.m4`。
+- `clean assembleRelease testReleaseUnitTest` 通过，23 个单元测试全绿。
 
 ### v1.6.1（2026-12-28）
 

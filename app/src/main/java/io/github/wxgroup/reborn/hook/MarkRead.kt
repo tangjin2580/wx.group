@@ -21,6 +21,7 @@ import java.lang.reflect.Modifier
  *
  * ── 为什么必须自适应 ───────────────────────────────────────────────────
  * DI 定位器 / 服务类 / 存储类 / 已读方法名全是混淆名，微信每次更新都会重排：
+ *     8.0.80（3204，本次实测）：fr0.j1.v(lq3.c4) → h2 → Kj() → m4.b0
  *     3200 渠道包（8.0.79）：pp0.i1.v(po3.c4) → h2 → Bj() → l4.b0
  *     稳定包 / 补丁包（8.0.78/79）：gp0.j1.v(tn3.c4) → h2 → ej() → l4.b0
  *     base.apk：pq0.i1.v(mp3.c4) → h2 → Bj() → l4.b0
@@ -43,9 +44,9 @@ private const val MARK_READ_METHOD = "b0"
 /** 微信 ConversationStorage 内部固定的日志 TAG —— 字符串常量，不参与混淆，是最稳的锚点 */
 private const val STORAGE_LOG_TAG = "MicroMsg.ConversationStorage"
 
-/** 已知 DI 定位器候选（8.0.78/79 实测；仅用于快速路径） */
-private val DI_RESOLVERS = listOf("pp0.i1", "pq0.i1", "gp0.j1")
-private val FOUNDATION_SERVICES = listOf("po3.c4", "mp3.c4", "tn3.c4")
+/** 已知 DI 定位器候选（8.0.78~8.0.80 实测；仅用于快速路径） */
+private val DI_RESOLVERS = listOf("fr0.j1", "pp0.i1", "pq0.i1", "gp0.j1")
+private val FOUNDATION_SERVICES = listOf("lq3.c4", "po3.c4", "mp3.c4", "tn3.c4")
 
 /**
  * 解析失败的时间戳；0 = 还没失败过。
@@ -166,8 +167,8 @@ private fun findClassResolver(rc: Class<*>): java.lang.reflect.Method? {
 }
 
 /**
- * holder 上的存储 getter：base 包里叫 `Bj()`，补丁包里叫 `ej()`，
- * 名字不靠谱 —— 按「无参 + (ej/Bj 或 返回类型是已知存储类 l4)」找。
+ * holder 上的存储 getter：8.0.80 叫 `Kj()`（返回 m4），base 包里叫 `Bj()`，
+ * 补丁包里叫 `ej()`（返回 l4）—— 名字不靠谱，按「无参 + (已知 getter 名 或 返回已知存储类)」找。
  */
 private fun callStorageGetter(holder: Any?): Any? {
     if (holder == null) return null
@@ -177,9 +178,10 @@ private fun callStorageGetter(holder: Any?): Any? {
         return null
     }
     val m = methods.firstOrNull {
-        it.parameterTypes.isEmpty() && (it.name == "ej" || it.name == "Bj")
+        it.parameterTypes.isEmpty() && (it.name == "Kj" || it.name == "ej" || it.name == "Bj")
     } ?: methods.firstOrNull {
-        it.parameterTypes.isEmpty() && it.returnType.name.endsWith(".l4")
+        it.parameterTypes.isEmpty() &&
+            (it.returnType.name.endsWith(".m4") || it.returnType.name.endsWith(".l4"))
     } ?: return null
     m.isAccessible = true
     return try {
@@ -278,8 +280,9 @@ private fun resolveStorageByStructure(hook: ConversationGroupHook, loader: Class
                     }
 
                     // ⑤ DI 定位器：static v(Class)
+                    //    ⚠️ 不能限定 com.tencent.mm 包 —— 8.0.80 的定位器是 fr0.j1，
+                    //    混淆顶层包名每版都会变，必须全 dex 搜，靠运行时返回类型校验裁决。
                     bridge.findMethod {
-                        searchPackages("com.tencent.mm")
                         matcher {
                             name = "v"
                             paramTypes("java.lang.Class")
