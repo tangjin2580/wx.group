@@ -1,6 +1,6 @@
 {
   "wechatVersion": "8.0.81",
-  "revision": 9,
+  "revision": 10,
   "classes": {
     "ConversationUI": "com.tencent.mm.ui.conversation.BaseConversationUI",
     "ConversationBoxUI": "com.tencent.mm.ui.conversation.ConvBoxServiceConversationUI",
@@ -175,7 +175,7 @@
     }
   },
   "_analysis": {
-    "generatedAt": 1798516141012,
+    "generatedAt": 1798516806424,
     "generatedBy": "CI auto-signature (DexKit 2.3.0)",
     "wechatVersion": "8.0.81",
     "versionCode": "3240",
