@@ -1,6 +1,6 @@
 {
   "wechatVersion": "8.0.81",
-  "revision": 8,
+  "revision": 9,
   "classes": {
     "ConversationUI": "com.tencent.mm.ui.conversation.BaseConversationUI",
     "ConversationBoxUI": "com.tencent.mm.ui.conversation.ConvBoxServiceConversationUI",
@@ -175,14 +175,14 @@
     }
   },
   "_analysis": {
-    "generatedAt": 1798515855854,
+    "generatedAt": 1798516141012,
     "generatedBy": "CI auto-signature (DexKit 2.3.0)",
     "wechatVersion": "8.0.81",
     "versionCode": "3240",
     "apk": "wechat.apk",
     "applied": [
-      "Storage(com.tencent.mm.storage -> com.tencent.mm.storage.g)",
-      "ConversationAdapter(iq5/a1 -> com.tencent.mm.ui.conversation.ic)",
+      "Storage(确认)",
+      "ConversationAdapter(确认)",
       "ConversationMenuListener(确认)",
       "field:username(补齐)",
       "field:flag(补齐)",
