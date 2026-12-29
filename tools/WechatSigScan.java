@@ -40,6 +40,9 @@ import java.util.TreeMap;
  */
 public class WechatSigScan {
 
+    /** --probe-only 诊断模式：打印全部候选后退出，不产出文件、不设门禁 */
+    private static boolean probeOnlyMode = false;
+
     private static final String TAG_STORAGE = "MicroMsg.ConversationStorage";
     private static final String COL_UNREAD = "unReadCount";
     private static final String COL_UNREAD_MUTE = "unReadMuteCount";
@@ -61,6 +64,7 @@ public class WechatSigScan {
         String version = args[3];
         String versionCode = args.length > 4 ? args[4] : "";
 
+        probeOnlyMode = Arrays.asList(args).contains("--probe-only");
         System.loadLibrary("dexkit");
 
         Map<String, Object> base = Json.parseObject(new String(Files.readAllBytes(Paths.get(basePath)), StandardCharsets.UTF_8));
@@ -73,6 +77,19 @@ public class WechatSigScan {
             probe(bridge);
         }
         System.out.println("静态反查耗时 " + (System.currentTimeMillis() - t0) + "ms");
+        if (probeOnlyMode) {
+            System.out.println("== PROBE-ONLY ==");
+            for (Map.Entry<String, Set<String>> e : ACC.entrySet()) {
+                List<String> v = new ArrayList<>(e.getValue());
+                Collections.sort(v);
+                if (v.size() > 15) v = v.subList(0, 15);
+                System.out.println("  ACC " + e.getKey() + "(" + e.getValue().size() + ")=" + v);
+            }
+            for (Map.Entry<String, Object> e : FINDINGS.entrySet()) {
+                System.out.println("  FIND " + e.getKey() + "=" + e.getValue());
+            }
+            return;
+        }
 
         Map<String, Object> classes = new LinkedHashMap<>(baseClasses);
         Map<String, Object> fields = new LinkedHashMap<>(baseFields);
@@ -221,6 +238,9 @@ public class WechatSigScan {
         Set<String> intersection = new LinkedHashSet<>(menuHosts);
         intersection.retainAll(longClickHosts);
         add("ConversationMenuListener", intersection);
+        // 诊断：适配器的其他候选量（供 probe-only 观察，不进门禁）
+        add("_diag_menuHosts", menuHosts);
+        add("_diag_longClickHosts", longClickHosts);
         add("ConversationMenuListenerWide", menuHosts);
 
         // ⑤ 菜单回调接口：onMMMenuItemSelected（先会话包，再全包）
@@ -239,6 +259,34 @@ public class WechatSigScan {
             } catch (Throwable t) {
                 System.out.println("  [warn] field " + col + ": " + t);
             }
+        }
+
+        // ⑥b 诊断：getItem 全量候选（不限制返回类型），看 R8 后到底是什么
+        try {
+            Set<String> getItemAll = new LinkedHashSet<>();
+            for (MethodData m : bridge.findMethod(FindMethod.create()
+                    .searchPackages("com.tencent.mm")
+                    .matcher(MethodMatcher.create().name("getItem").paramCount(1).paramTypes("int")))) {
+                getItemAll.add(m.getDeclaredClassName() + ":" + m.getReturnTypeName());
+            }
+            add("_diag_getItemAll", getItemAll);
+        } catch (Throwable t) {
+            System.out.println("  [warn] diag getItemAll: " + t);
+        }
+        // ⑥c 诊断：引用「会话存储类」getter 返回类型的类
+        try {
+            Set<String> refs = new LinkedHashSet<>();
+            for (String sc : ACC.getOrDefault("Storage", Collections.emptySet())) {
+                for (ClassData c : bridge.findClass(FindClass.create()
+                        .searchPackages("com.tencent.mm")
+                        .matcher(ClassMatcher.create().fields(FieldsMatcher.create()
+                                .add(FieldMatcher.create().type(sc)))))) {
+                    refs.add(c.getName());
+                }
+            }
+            add("_diag_storageRefClasses", refs);
+        } catch (Throwable t) {
+            System.out.println("  [warn] diag storageRef: " + t);
         }
 
         // ⑦ 记录 MarkRead 自适应链路的静态线索（仅诊断，不写进 classes）
