@@ -169,6 +169,22 @@ public class WechatSigScan {
         }
         add("ConversationAdapter", adapterByGetItem);
 
+        // ②b 8.0.81 起 R8 把 getItem(int) 的返回类型擦除为 java.lang.Object，
+        //     ② 的「返回 com.tencent.mm.storage.*」规则失效。改用方法体强证据：
+        //     getItem(int) 内部读取/调用了 com.tencent.mm.storage.*（行 -> 会话对象），
+        //     再与 ② 的 BaseAdapter + getView + getItem 候选取交集收敛。
+        try {
+            Set<String> adapterByBody = new LinkedHashSet<>();
+            for (MethodData m : bridge.findMethod(FindMethod.create()
+                    .searchPackages("com.tencent.mm")
+                    .matcher(MethodMatcher.create().name("getItem").paramCount(1).paramTypes("int")))) {
+                if (mentionsStorage(m)) adapterByBody.add(m.getDeclaredClassName());
+            }
+            add("ConversationAdapterByBody", adapterByBody);
+        } catch (Throwable t) {
+            System.out.println("  [warn] ConversationAdapterByBody: " + t);
+        }
+
         // 兜底 A：BaseAdapter + getView + getItem
         try {
             add("ConversationAdapterFallback2", bridge.findClass(FindClass.create()
@@ -494,14 +510,27 @@ public class WechatSigScan {
         List<String> a = new ArrayList<>(ACC.getOrDefault("ConversationAdapter", Collections.emptySet()));
         List<String> b = new ArrayList<>(ACC.getOrDefault("ConversationAdapterFallback2", Collections.emptySet()));
         List<String> c = new ArrayList<>(ACC.getOrDefault("ConversationAdapterFallback", Collections.emptySet()));
+        // 8.0.81 强证据：getItem(int) 方法体引用 storage 包 ∩ BaseAdapter+getView+getItem
+        List<String> body = new ArrayList<>(ACC.getOrDefault("ConversationAdapterByBody", Collections.emptySet()));
+        body.retainAll(new LinkedHashSet<>(b));
+
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("label", "会话适配器(ListView)");
-        f.put("candidates", a.isEmpty() ? b.isEmpty() ? c : b : a);
+        f.put("candidates", a.isEmpty() ? body.isEmpty() ? b.isEmpty() ? c : b : body : a);
         String choice = null;
-        if (a.size() == 1) { choice = a.get(0); f.put("evidence", "getItem(int) -> com.tencent.mm.storage.*"); }
-        else if (b.size() == 1) { choice = b.get(0); f.put("evidence", "BaseAdapter + getView + getItem"); }
-        else { f.put("evidence", "多候选或缺失"); }
-        f.put("level", choice != null ? "OK" : (a.isEmpty() && b.isEmpty() ? "MISSING" : "AMBIGUOUS"));
+        if (a.size() == 1) {
+            choice = a.get(0);
+            f.put("evidence", "getItem(int) -> com.tencent.mm.storage.*");
+        } else if (body.size() == 1) {
+            choice = body.get(0);
+            f.put("evidence", "getItem(int) 方法体引用 storage 包 ∩ BaseAdapter+getView+getItem");
+        } else if (b.size() == 1) {
+            choice = b.get(0);
+            f.put("evidence", "BaseAdapter + getView + getItem");
+        } else {
+            f.put("evidence", "多候选或缺失");
+        }
+        f.put("level", choice != null ? "OK" : (a.isEmpty() && body.isEmpty() && b.isEmpty() ? "MISSING" : "AMBIGUOUS"));
         f.put("value", choice == null ? "" : choice);
         FINDINGS.put("ConversationAdapter", f);
         return choice;
