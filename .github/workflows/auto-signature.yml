@@ -138,7 +138,10 @@ jobs:
           unzip -o -q /tmp/sigtools/dexkit.aar 'classes.jar' 'jni/x86_64/libdexkit.so' -d /tmp/sigtools/aar
           curl -fsSL --retry 3 "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.0.21/kotlin-stdlib-2.0.21.jar" \
             -o /tmp/sigtools/kotlin-stdlib.jar
-          javac -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar" \
+          # DexKit 2.3.0 的 Java API 内部依赖 flatbuffers（查询时 NoClassDefFoundError: FlatBufferBuilder）
+          curl -fsSL --retry 3 "https://repo1.maven.org/maven2/com/google/flatbuffers/flatbuffers-java/25.2.10/flatbuffers-java-25.2.10.jar" \
+            -o /tmp/sigtools/flatbuffers-java.jar
+          javac -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/flatbuffers-java.jar" \
             -d /tmp/sigtools/classes tools/WechatSigScan.java
           # libdexkit.so 是 Android NDK 构建，DT_NEEDED 为 libz.so / liblog.so / libm.so /
           # libdl.so / libc.so 等 Android 命名。用 patchelf 映射到 Linux 真实系统库，
@@ -202,7 +205,7 @@ jobs:
           set -euo pipefail
           LD_LIBRARY_PATH=/tmp/sigtools java -Xmx4g \
             -Djava.library.path=/tmp/sigtools \
-            -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/classes" \
+            -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/flatbuffers-java.jar:/tmp/sigtools/classes" \
             WechatSigScan /tmp/wechat.apk \
             app/src/main/assets/wechat_signatures.json \
             /tmp/new_signatures.json "$VERSION" "$VERSION_CODE"
