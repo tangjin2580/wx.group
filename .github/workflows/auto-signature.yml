@@ -273,10 +273,10 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # 先暂存再 rebase：否则 git pull --rebase 会因签名文件存在未暂存改动而失败
+          # 先 commit 再 rebase：index 存在已暂存未提交改动时 git pull --rebase 会直接拒绝
           git add app/src/main/assets/wechat_signatures.json
-          git pull --rebase origin main
           git commit -m "chore(signature): auto-update to WeChat $VERSION ($VERSION_CODE)"
+          git pull --rebase origin main
           git push origin HEAD:main
           echo "::notice::已提交微信 $VERSION 签名到 main"
 
