@@ -10,6 +10,7 @@ import org.luckypray.dexkit.query.matchers.MethodsMatcher;
 import org.luckypray.dexkit.result.ClassData;
 import org.luckypray.dexkit.result.FieldData;
 import org.luckypray.dexkit.result.MethodData;
+import org.luckypray.dexkit.result.UsingFieldData;
 
 import java.io.File;
 import java.lang.reflect.Modifier;
@@ -289,6 +290,68 @@ public class WechatSigScan {
             System.out.println("  [warn] diag storageRef: " + t);
         }
 
+        // ⑥d 诊断：8.0.81 起 getItem(int) 返回类型被 R8 擦除为 Object，
+        //     收集「方法体里真的用到了 com.tencent.mm.storage.*」的适配器类，
+        //     以及菜单宿主 x3 与 BaseAdapter 候选之间的引用边，用来标定新的收敛规则。
+        try {
+            Set<String> baseAdapters = ACC.getOrDefault("ConversationAdapterFallback2", Collections.emptySet());
+            Set<String> getItemAll = new LinkedHashSet<>();
+            Set<String> getItemUsesStorage = new LinkedHashSet<>();
+            Set<String> getViewUsesStorage = new LinkedHashSet<>();
+            for (MethodData m : bridge.findMethod(FindMethod.create()
+                    .searchPackages("com.tencent.mm")
+                    .matcher(MethodMatcher.create().name("getItem").paramCount(1).paramTypes("int")))) {
+                String cn = m.getDeclaredClassName();
+                getItemAll.add(cn);
+                if (mentionsStorage(m)) getItemUsesStorage.add(cn);
+            }
+            for (MethodData m : bridge.findMethod(FindMethod.create()
+                    .searchPackages("com.tencent.mm")
+                    .matcher(MethodMatcher.create().name("getView")
+                            .paramTypes("int", "android.view.View", "android.view.ViewGroup")
+                            .returnType("android.view.View")))) {
+                if (baseAdapters.contains(m.getDeclaredClassName()) && mentionsStorage(m)) {
+                    getViewUsesStorage.add(m.getDeclaredClassName());
+                }
+            }
+            add("_diag_getItemUsesStorage", getItemUsesStorage);
+            add("_diag_getViewUsesStorage", getViewUsesStorage);
+            add("_diag_baseAdapterInConvPkg", baseAdapters.stream()
+                    .filter(n -> n.startsWith("com.tencent.mm.ui.conversation") || n.startsWith("com.tencent.mm.view"))
+                    .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+
+            // 菜单宿主（x3 等）到 BaseAdapter 候选的引用边
+            Set<String> menuRefsAdapter = new LinkedHashSet<>();
+            Set<String> menuInvokesAdapter = new LinkedHashSet<>();
+            for (String host : ACC.getOrDefault("ConversationMenuListener", Collections.emptySet())) {
+                for (ClassData c : bridge.findClass(FindClass.create()
+                        .searchPackages("com.tencent.mm.ui.conversation")
+                        .matcher(ClassMatcher.create().className(host)))) {
+                    for (FieldData f : safe(c.getFields())) {
+                        if (baseAdapters.contains(f.getTypeName())) menuRefsAdapter.add(f.getTypeName());
+                    }
+                    for (MethodData m : safe(c.getMethods())) {
+                        for (MethodData inv : safe(m.getInvokes())) {
+                            if (baseAdapters.contains(inv.getDeclaredClassName())) {
+                                menuInvokesAdapter.add(inv.getDeclaredClassName());
+                            }
+                        }
+                    }
+                }
+            }
+            add("_diag_menuRefsAdapter", menuRefsAdapter);
+            add("_diag_menuInvokesAdapter", menuInvokesAdapter);
+
+            // 稳定宿主 ConversationListView 是否存在
+            add("_diag_convListView", bridge.findClass(FindClass.create()
+                    .searchPackages("com.tencent.mm.ui.conversation")
+                    .matcher(ClassMatcher.create()
+                            .className("com.tencent.mm.ui.conversation.ConversationListView")))
+                    .stream().map(ClassData::getName).collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+        } catch (Throwable t) {
+            System.out.println("  [warn] diag adapter edges: " + t);
+        }
+
         // ⑦ 记录 MarkRead 自适应链路的静态线索（仅诊断，不写进 classes）
         try {
             Set<String> storageClasses = new LinkedHashSet<>();
@@ -314,6 +377,29 @@ public class WechatSigScan {
         } catch (Throwable t) {
             System.out.println("  [warn] MarkRead 线索: " + t);
         }
+    }
+
+    /** 方法体是否引用了会话存储包（字段类型 / 调用方法声明类 / 返回类型） */
+    private static boolean mentionsStorage(MethodData m) {
+        try {
+            for (UsingFieldData uf : safe(m.getUsingFields())) {
+                String t = uf.getField().getTypeName();
+                if (t != null && t.startsWith("com.tencent.mm.storage")) return true;
+            }
+        } catch (Throwable ignored) { }
+        try {
+            for (MethodData inv : safe(m.getInvokes())) {
+                String d = inv.getDeclaredClassName();
+                String r = inv.getReturnTypeName();
+                if ((d != null && d.startsWith("com.tencent.mm.storage")) ||
+                        (r != null && r.startsWith("com.tencent.mm.storage"))) return true;
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    private static <T> List<T> safe(List<T> src) {
+        return src == null ? Collections.emptyList() : src;
     }
 
     private static Set<String> menuCallback(DexKitBridge bridge, String pkg) {
