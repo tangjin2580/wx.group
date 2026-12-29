@@ -22,6 +22,10 @@ on:
         description: '指定 APK 直链（留空则自动取微信官网最新 64 位）'
         type: string
         default: ''
+      diagnose:
+        description: '诊断模式：只打印全部反查候选（含适配器 getItem 全量、存储类引用类），不提交签名'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -203,13 +207,22 @@ jobs:
           VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
         run: |
           set -euo pipefail
+          EXTRA=""
+          if [ "${{ inputs.diagnose }}" = "true" ]; then
+            EXTRA="--probe-only"
+            echo "::notice::诊断模式：只打印反查候选，不提交签名"
+          fi
           LD_LIBRARY_PATH=/tmp/sigtools java -Xmx4g \
             -Djava.library.path=/tmp/sigtools \
             -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/flatbuffers-java.jar:/tmp/sigtools/classes" \
             WechatSigScan /tmp/wechat.apk \
             app/src/main/assets/wechat_signatures.json \
-            /tmp/new_signatures.json "$VERSION" "$VERSION_CODE"
-          echo "scan_status=ok" >> "$GITHUB_OUTPUT"
+            /tmp/new_signatures.json "$VERSION" "$VERSION_CODE" $EXTRA
+          if [ "${{ inputs.diagnose }}" = "true" ]; then
+            echo "scan_status=diagnosed" >> "$GITHUB_OUTPUT"
+          else
+            echo "scan_status=ok" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Report gate failure
         if: failure() && steps.resolve.outputs.skip != 'true'
