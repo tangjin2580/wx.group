@@ -140,15 +140,19 @@ jobs:
             -o /tmp/sigtools/kotlin-stdlib.jar
           javac -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar" \
             -d /tmp/sigtools/classes tools/WechatSigScan.java
-          # libdexkit.so 是 Android NDK 构建，链接了 liblog.so 并使用 __android_log_print；
-          # Linux runner 上没有 liblog.so，编译一个最小 stub 供动态链接器解析。
-          cat > /tmp/sigtools/liblog_stub.c <<'EOF'
-          #include <stdarg.h>
+          # libdexkit.so 是 Android NDK 构建，NEEDED 含 libc.so / LIBC / libz.so / liblog.so /
+          # libm.so / libdl.so / libdexkit.so 等 Android 命名；Linux runner 上没有这些名字。
+          # 编译同名空 stub 满足 DT_NEEDED，实际函数符号由 JVM 已加载的真实 libc/libm/libz 提供。
+          cp /tmp/sigtools/aar/jni/x86_64/libdexkit.so /tmp/sigtools/libdexkit.so
+          cat > /tmp/sigtools/stub.c <<'EOF'
           int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
               (void)prio; (void)tag; (void)fmt; return 0;
           }
           EOF
-          gcc -shared -fPIC -o /tmp/sigtools/liblog.so /tmp/sigtools/liblog_stub.c
+          gcc -shared -fPIC -o /tmp/sigtools/stub.so /tmp/sigtools/stub.c
+          for n in libc.so LIBC libz.so liblog.so libm.so libdl.so; do
+            cp /tmp/sigtools/stub.so "/tmp/sigtools/$n"
+          done
           echo "DexKit CLI 就绪"
 
       - name: Static analyze signatures
@@ -161,7 +165,7 @@ jobs:
         run: |
           set -euo pipefail
           LD_LIBRARY_PATH=/tmp/sigtools java -Xmx4g \
-            -Djava.library.path=/tmp/sigtools/aar/jni/x86_64 \
+            -Djava.library.path=/tmp/sigtools \
             -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/classes" \
             WechatSigScan /tmp/wechat.apk \
             app/src/main/assets/wechat_signatures.json \
