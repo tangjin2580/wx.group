@@ -171,16 +171,21 @@ public class WechatSigScan {
 
         // ②b 8.0.81 起 R8 把 getItem(int) 的返回类型擦除为 java.lang.Object，
         //     ② 的「返回 com.tencent.mm.storage.*」规则失效。改用方法体强证据：
-        //     getItem(int) 内部读取/调用了 com.tencent.mm.storage.*（行 -> 会话对象），
+        //     getItem(int) 内部读取/调用了会话对象类（① 已唯一收敛的 Storage），
         //     再与 ② 的 BaseAdapter + getView + getItem 候选取交集收敛。
+        String storageCls = ACC.getOrDefault("Storage", Collections.emptySet()).size() == 1
+                ? ACC.get("Storage").iterator().next() : null;
         try {
-            Set<String> adapterByBody = new LinkedHashSet<>();
+            Set<String> exact = new LinkedHashSet<>();
+            Set<String> pkg = new LinkedHashSet<>();
             for (MethodData m : bridge.findMethod(FindMethod.create()
                     .searchPackages("com.tencent.mm")
                     .matcher(MethodMatcher.create().name("getItem").paramCount(1).paramTypes("int")))) {
-                if (mentionsStorage(m)) adapterByBody.add(m.getDeclaredClassName());
+                if (storageCls != null && mentionsStorage(m, storageCls)) exact.add(m.getDeclaredClassName());
+                if (mentionsStorage(m, null)) pkg.add(m.getDeclaredClassName());
             }
-            add("ConversationAdapterByBody", adapterByBody);
+            add("ConversationAdapterByBodyExact", exact);
+            add("ConversationAdapterByBody", pkg);
         } catch (Throwable t) {
             System.out.println("  [warn] ConversationAdapterByBody: " + t);
         }
@@ -319,14 +324,14 @@ public class WechatSigScan {
                     .matcher(MethodMatcher.create().name("getItem").paramCount(1).paramTypes("int")))) {
                 String cn = m.getDeclaredClassName();
                 getItemAll.add(cn);
-                if (mentionsStorage(m)) getItemUsesStorage.add(cn);
+                if (mentionsStorage(m, null)) getItemUsesStorage.add(cn);
             }
             for (MethodData m : bridge.findMethod(FindMethod.create()
                     .searchPackages("com.tencent.mm")
                     .matcher(MethodMatcher.create().name("getView")
                             .paramTypes("int", "android.view.View", "android.view.ViewGroup")
                             .returnType("android.view.View")))) {
-                if (baseAdapters.contains(m.getDeclaredClassName()) && mentionsStorage(m)) {
+                if (baseAdapters.contains(m.getDeclaredClassName()) && mentionsStorage(m, null)) {
                     getViewUsesStorage.add(m.getDeclaredClassName());
                 }
             }
@@ -395,20 +400,22 @@ public class WechatSigScan {
         }
     }
 
-    /** 方法体是否引用了会话存储包（字段类型 / 调用方法声明类 / 返回类型） */
-    private static boolean mentionsStorage(MethodData m) {
+    /**
+     * 方法体是否引用了会话存储包。[exact] 非空时要求精确等于该会话对象类
+     * （或其内部类），用于排除联系人/聊天消息等其它 storage 类造成的误命中。
+     */
+    private static boolean mentionsStorage(MethodData m, String exact) {
+        java.util.function.Predicate<String> hit = t -> t != null && (exact != null
+                ? (t.equals(exact) || t.startsWith(exact + "$"))
+                : t.startsWith("com.tencent.mm.storage"));
         try {
             for (UsingFieldData uf : safe(m.getUsingFields())) {
-                String t = uf.getField().getTypeName();
-                if (t != null && t.startsWith("com.tencent.mm.storage")) return true;
+                if (hit.test(uf.getField().getTypeName())) return true;
             }
         } catch (Throwable ignored) { }
         try {
             for (MethodData inv : safe(m.getInvokes())) {
-                String d = inv.getDeclaredClassName();
-                String r = inv.getReturnTypeName();
-                if ((d != null && d.startsWith("com.tencent.mm.storage")) ||
-                        (r != null && r.startsWith("com.tencent.mm.storage"))) return true;
+                if (hit.test(inv.getDeclaredClassName()) || hit.test(inv.getReturnTypeName())) return true;
             }
         } catch (Throwable ignored) { }
         return false;
@@ -470,7 +477,10 @@ public class WechatSigScan {
         // 门禁：核心类必须收敛到唯一且合法
         gate(storage != null && storage.startsWith("com.tencent.mm.storage."),
                 "Storage 未唯一收敛: " + ACC.getOrDefault("Storage", Collections.emptySet()));
-        gate(adapter != null, "ConversationAdapter 未唯一收敛: A=" + ACC.getOrDefault("ConversationAdapter", Collections.emptySet()));
+        gate(adapter != null, "ConversationAdapter 未唯一收敛: " + FINDINGS.get("ConversationAdapter") +
+                " exact=" + ACC.getOrDefault("ConversationAdapterByBodyExact", Collections.emptySet()) +
+                " convBody=" + ACC.getOrDefault("ConversationAdapterByBody", Collections.emptySet()).stream()
+                        .filter(n -> n.startsWith("com.tencent.mm.ui.conversation")).collect(java.util.stream.Collectors.toList()));
         gate(menu != null && menu.startsWith("com.tencent.mm"),
                 "ConversationMenuListener 未唯一收敛: " + ACC.getOrDefault("ConversationMenuListener", Collections.emptySet()));
 
@@ -510,27 +520,35 @@ public class WechatSigScan {
         List<String> a = new ArrayList<>(ACC.getOrDefault("ConversationAdapter", Collections.emptySet()));
         List<String> b = new ArrayList<>(ACC.getOrDefault("ConversationAdapterFallback2", Collections.emptySet()));
         List<String> c = new ArrayList<>(ACC.getOrDefault("ConversationAdapterFallback", Collections.emptySet()));
-        // 8.0.81 强证据：getItem(int) 方法体引用 storage 包 ∩ BaseAdapter+getView+getItem
+        Set<String> baseSet = new LinkedHashSet<>(b);
+        // 8.0.81 强证据：getItem(int) 方法体引用会话对象类（精确）∩ BaseAdapter+getView+getItem
+        List<String> exact = new ArrayList<>(ACC.getOrDefault("ConversationAdapterByBodyExact", Collections.emptySet()));
+        exact.retainAll(baseSet);
+        // 次强证据：方法体引用 storage 包 ∩ BaseAdapter ∩ 会话包
         List<String> body = new ArrayList<>(ACC.getOrDefault("ConversationAdapterByBody", Collections.emptySet()));
-        body.retainAll(new LinkedHashSet<>(b));
+        body.retainAll(baseSet);
+        body.removeIf(n -> !n.startsWith("com.tencent.mm.ui.conversation"));
 
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("label", "会话适配器(ListView)");
-        f.put("candidates", a.isEmpty() ? body.isEmpty() ? b.isEmpty() ? c : b : body : a);
+        f.put("candidates", a.isEmpty() ? exact.isEmpty() ? body.isEmpty() ? b.isEmpty() ? c : b : body : exact : a);
         String choice = null;
         if (a.size() == 1) {
             choice = a.get(0);
             f.put("evidence", "getItem(int) -> com.tencent.mm.storage.*");
+        } else if (exact.size() == 1) {
+            choice = exact.get(0);
+            f.put("evidence", "getItem(int) 方法体引用会话对象类 ∩ BaseAdapter+getView+getItem");
         } else if (body.size() == 1) {
             choice = body.get(0);
-            f.put("evidence", "getItem(int) 方法体引用 storage 包 ∩ BaseAdapter+getView+getItem");
+            f.put("evidence", "getItem(int) 方法体引用 storage 包 ∩ BaseAdapter ∩ 会话包");
         } else if (b.size() == 1) {
             choice = b.get(0);
             f.put("evidence", "BaseAdapter + getView + getItem");
         } else {
             f.put("evidence", "多候选或缺失");
         }
-        f.put("level", choice != null ? "OK" : (a.isEmpty() && body.isEmpty() && b.isEmpty() ? "MISSING" : "AMBIGUOUS"));
+        f.put("level", choice != null ? "OK" : (a.isEmpty() && exact.isEmpty() && body.isEmpty() && b.isEmpty() ? "MISSING" : "AMBIGUOUS"));
         f.put("value", choice == null ? "" : choice);
         FINDINGS.put("ConversationAdapter", f);
         return choice;
