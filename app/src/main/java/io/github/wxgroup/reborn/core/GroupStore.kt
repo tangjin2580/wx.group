@@ -96,7 +96,7 @@ object GroupStore {
 
     // ===== 模块 App 侧（运行在模块进程） =====
 
-    private fun prefs(ctx: Context): SharedPreferences =
+    fun prefs(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun writePref(ctx: Context, key: String, value: String) {
@@ -431,7 +431,7 @@ object GroupStore {
      * 把当前生效的分析产物镜像到 /data/local/tmp。
      * 文件若不存在，模块 App 在 SELinux 下建不出来，先用 root 建（同分组镜像的做法）。
      */
-    private fun mirrorSignatureToTmp(json: String) {
+    fun mirrorSignatureToTmp(json: String) {
         try {
             val f = java.io.File(TMP_SIGNATURE)
             if (!f.exists()) {

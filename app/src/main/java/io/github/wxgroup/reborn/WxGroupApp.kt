@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import io.github.wxgroup.reborn.core.GroupStore
 import io.github.wxgroup.reborn.core.GroupTheme
+import io.github.wxgroup.reborn.core.OnlineSignature
 import io.github.wxgroup.reborn.core.RunLog
 
 /**
@@ -27,6 +28,9 @@ class WxGroupApp : Application() {
                 GroupStore.provisionMirrorsWithRoot()
             }
         }, "wxgroup-provision").apply { isDaemon = true }.start()
+        // 冷启动后台从仓库/镜像拉取最新微信签名：Action 更新仓库签名后，
+        // 微信升级无需发新版 App 即可自动适配（失败静默，不阻塞启动）。
+        OnlineSignature.syncOnStartup(this)
     }
 
     private fun applyThemeMode() {
