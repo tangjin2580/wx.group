@@ -4,7 +4,7 @@
 
 在微信会话列表顶部插入**可点开的收纳组行**，点进去就是一个二级页面，只显示这个组的成员会话；返回键回到上一级，效果类似微信自带的「折叠的群聊」。
 
-**当前版本 v1.6.2** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
+**当前版本 v1.6.3** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
 
 ## 特性
 
@@ -53,10 +53,10 @@
 
 ## 签名配置（按微信版本）
 
-微信各版本会重排内部类名/方法，Hook 签名抽成一份 JSON 运行时读取。**内置 `app/src/main/assets/wechat_signatures.json` 已含微信 8.0.79（versionCode 3182）的全部实测签名**，多数用户无需任何操作——签名页状态行会显示：
+微信各版本会重排内部类名/方法，Hook 签名抽成一份 JSON 运行时读取。**内置 `app/src/main/assets/wechat_signatures.json` 已含微信 8.0.81（versionCode 3240，revision 9）的核心签名**（由自动签名流水线静态反查产出，其余项沿用已验证基底），多数用户无需任何操作——签名页状态行会显示：
 
 ```
-已装微信 v8.0.79 · 内置签名 v8.0.79 · 已匹配，无需改动
+已装微信 v8.0.81 · 内置签名 v8.0.81 · 已匹配，无需改动
 ```
 
 版本不匹配时有三条路：
@@ -92,7 +92,7 @@ App 里那个「私有 WebDAV 镜像」不再是手工传的 —— 只要往仓
 | 门禁 | 核心项未唯一收敛时退出码 3，**不覆盖仓库签名**，避免把能用的签名改坏；日志 `[GATE]` 与 Job Summary 给出失败原因 |
 | 提交 + 镜像 | 门禁通过才 commit 到 `main`，并在同一 Job 内直接 PUT 到 WebDAV 镜像（`GITHUB_TOKEN` 的 push 不会触发 `main.yml`，故不依赖 `publish-signature`） |
 
-实测：8.0.81（versionCode 3240）已由该流水线自动产出 `revision=8`，唯一收敛 `Storage=com.tencent.mm.storage.g`、`ConversationAdapter=com.tencent.mm.ui.conversation.ic`、`ConversationMenuListener=com.tencent.mm.ui.conversation.x3` 及 5 个会话字段（见签名文件 `_analysis` 段）。
+实测：8.0.81（versionCode 3240）已由该流水线自动产出（当前 `revision=9`），唯一收敛 `Storage=com.tencent.mm.storage.g`、`ConversationAdapter=com.tencent.mm.ui.conversation.ic`、`ConversationMenuListener=com.tencent.mm.ui.conversation.x3` 及 5 个会话字段（见签名文件 `_analysis` 段）。
 
 Linux runner 加载 Android NDK 版 `libdexkit.so` 的兼容处理见 `tools/patch_dexkit_elf.py`（`patchelf` 映射系统库名 + 中和 bionic `LIBC` 符号版本要求 + 仅对 `__android_log_print` / `__errno` / `__assert2` / `__open_2` 提供 shim）。
 
@@ -165,7 +165,7 @@ app/src/main/java/io/github/wxgroup/reborn/
     ├── ThemeActivity.kt                # 外观与主题（8 套主题 + 单组配色）
     └── SignatureActivity.kt            # 签名配置（状态行 / 填充内置 / 在线获取 / 手动编辑）
 
-app/src/main/assets/wechat_signatures.json   # 内置 Hook 签名（8.0.79 实测，随版本发布）
+app/src/main/assets/wechat_signatures.json   # 内置 Hook 签名（8.0.81，自动签名流水线产出并随版本发布）
 app/src/main/resources/META-INF/xposed/java_init.list  # libxposed 102 入口声明
 ```
 
@@ -225,9 +225,9 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 
 ## 更新日志
 
-### 未发布（v1.6.3 候选）
+### v1.6.3（2026-12-29）
 
-- **自动跟进微信签名**：新增 `.github/workflows/auto-signature.yml`（每周一 + 手动触发）与 `tools/WechatSigScan.java`、`tools/patch_dexkit_elf.py`，自动拉官网最新 APK → DexKit 静态反查 → 门禁通过才提交 `wechat_signatures.json` 到仓库并直接同步 WebDAV 镜像；已实测产出微信 8.0.81 `revision=8` 签名。
+- **自动跟进微信签名**：新增 `.github/workflows/auto-signature.yml`（每周一 + 手动触发）与 `tools/WechatSigScan.java`、`tools/patch_dexkit_elf.py`，自动拉官网最新 APK → DexKit 静态反查 → 门禁通过才提交 `wechat_signatures.json` 到仓库并直接同步 WebDAV 镜像；已实测产出微信 8.0.81 签名（当前 revision 9）。
 - **App 端冷启动静默拉取**：新增 `core/OnlineSignature.kt`，`WxGroupApp` 启动后台从仓库/镜像拉取新签名（6 小时节流、防降级、失败静默）；`SignatureActivity` 与后台共用同一份四级源配置。微信更新后无需发新版 App 即可拿到新签名。
 - **离线分析器同步收敛**：`core/SignatureAnalyzer.kt` 增加 `getItem(int)` 方法体精确引用会话对象类的强证据，与 CI 的 8.0.81+ 适配器反查规则一致。
 
