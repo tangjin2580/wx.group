@@ -1,0 +1,213 @@
+name: Auto WeChat Signature
+
+# 自动跟进微信 Android 最新版本：
+#   1. 从微信官网 weixin.qq.com 解析最新 Android 64 位官方 APK 直链与版本号；
+#   2. 与仓库 app/src/main/assets/wechat_signatures.json 对比，版本相同则跳过；
+#   3. 下载 APK，用 DexKit 2.3.0 静态反查混淆类名 / 字段名（规则同 SignatureAnalyzer.kt）；
+#   4. 核心项唯一收敛才提交回仓库；随后 main.yml 的 publish-signature 会自动同步 WebDAV 镜像，
+#      App 内「在线获取」的 jsDelivr / GitHub raw 源也立刻拿到新签名。
+#
+# 触发：每周一 10:00（北京时间）定时检查 + 手动触发（可强制重扫 / 指定 APK URL）。
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使版本相同也重新扫描并更新'
+        type: boolean
+        default: false
+      apk_url:
+        description: '指定 APK 直链（留空则自动取微信官网最新 64 位）'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-wechat-signature
+  cancel-in-progress: false
+
+jobs:
+  update-signature:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Resolve latest WeChat Android APK from official site
+        id: resolve
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+          APK_URL_INPUT: ${{ inputs.apk_url }}
+        run: |
+          set -euo pipefail
+          SIG="app/src/main/assets/wechat_signatures.json"
+          CUR_VER=$(jq -r '.wechatVersion // ""' "$SIG")
+          CUR_REV=$(jq -r '.revision // 0' "$SIG")
+          echo "仓库当前签名: wechatVersion=$CUR_VER revision=$CUR_REV"
+
+          if [ -n "$APK_URL_INPUT" ]; then
+            APK_URL="$APK_URL_INPUT"
+          else
+            curl -fsSL --retry 3 --retry-delay 3 --max-time 40 "https://weixin.qq.com/" -o /tmp/weixin_home.html
+            read -r VER APK_URL < <(python3 - <<'PY'
+          import re
+          s = open('/tmp/weixin_home.html', encoding='utf-8', errors='replace').read()
+          m = re.search(r'微信\s+(\d+\.\d+\.\d+)\s+for Android', s)
+          ver = m.group(1) if m else ''
+          urls = re.findall(r'https://dldir1v6\.qq\.com/weixin/android/weixin\d+android\d+[^"\\\s<>]*\.apk', s)
+          arm64 = [u for u in urls if 'arm64' in u]
+          print(ver, arm64[0] if arm64 else (urls[0] if urls else ''))
+          PY
+          )
+          fi
+
+          if [ -z "$APK_URL" ]; then
+            echo "::error::未能从微信官网解析出 Android APK 直链"
+            exit 1
+          fi
+          echo "官网 APK: $APK_URL"
+
+          # 从文件名提取版本与 versionCode：weixin8081android3240_0x28005131_arm64_1.apk
+          BASE=$(basename "$APK_URL")
+          VER_CODE=$(printf '%s' "$BASE" | grep -oE 'android[0-9]+' | head -1 | sed 's/android//' || true)
+          VER_NAME=$(printf '%s' "$BASE" | sed -nE 's/^weixin([0-9])([0-9]+)([0-9]+)android.*/\1.\2.\3/p')
+
+          if [ -z "$VER_NAME" ]; then
+            curl -fsSL --retry 2 --max-time 40 "https://weixin.qq.com/" -o /tmp/weixin_home.html || true
+            VER_NAME=$(python3 -c 'import re;s=open("/tmp/weixin_home.html",encoding="utf-8",errors="replace").read();m=re.search(r"微信\s+(\d+\.\d+\.\d+)\s+for Android",s);print(m.group(1) if m else "")')
+          fi
+          if [ -z "$VER_NAME" ]; then
+            echo "::error::无法解析微信版本号: $BASE"
+            exit 1
+          fi
+
+          echo "解析结果: version=$VER_NAME versionCode=$VER_CODE"
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+          echo "version=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "cur_version=$CUR_VER" >> "$GITHUB_OUTPUT"
+
+          if [ "$FORCE" != "true" ] && [ "$CUR_VER" = "$VER_NAME" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::仓库签名已是微信 $VER_NAME，跳过本次扫描"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download WeChat APK
+        if: steps.resolve.outputs.skip != 'true'
+        shell: bash
+        env:
+          APK_URL: ${{ steps.resolve.outputs.apk_url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 900 \
+            -o /tmp/wechat.apk "$APK_URL"
+          SIZE=$(stat -c%s /tmp/wechat.apk)
+          echo "APK 大小: $SIZE bytes"
+          if [ "$SIZE" -lt 100000000 ]; then
+            echo "::error::APK 异常偏小 ($SIZE bytes)，下载可能不完整"
+            exit 1
+          fi
+          head -c 4 /tmp/wechat.apk | od -An -tx1 | grep -q "50 4b 03 04" || {
+            echo "::error::APK 不是合法 ZIP 文件"; exit 1;
+          }
+          echo "APK 校验通过"
+
+      - name: Prepare DexKit CLI
+        if: steps.resolve.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sigtools/aar /tmp/sigtools/classes
+          curl -fsSL --retry 3 "https://repo1.maven.org/maven2/org/luckypray/dexkit/2.3.0/dexkit-2.3.0.aar" \
+            -o /tmp/sigtools/dexkit.aar
+          unzip -o -q /tmp/sigtools/dexkit.aar 'classes.jar' 'jni/x86_64/libdexkit.so' -d /tmp/sigtools/aar
+          curl -fsSL --retry 3 "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.0.21/kotlin-stdlib-2.0.21.jar" \
+            -o /tmp/sigtools/kotlin-stdlib.jar
+          javac -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar" \
+            -d /tmp/sigtools/classes tools/WechatSigScan.java
+          echo "DexKit CLI 就绪"
+
+      - name: Static analyze signatures
+        id: scan
+        if: steps.resolve.outputs.skip != 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          java -Xmx4g \
+            -Djava.library.path=/tmp/sigtools/aar/jni/x86_64 \
+            -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar:/tmp/sigtools/classes" \
+            WechatSigScan /tmp/wechat.apk \
+            app/src/main/assets/wechat_signatures.json \
+            /tmp/new_signatures.json "$VERSION" "$VERSION_CODE"
+          echo "scan_status=ok" >> "$GITHUB_OUTPUT"
+
+      - name: Report gate failure
+        if: failure() && steps.resolve.outputs.skip != 'true'
+        shell: bash
+        run: |
+          {
+            echo "### ⚠️ 微信签名自动更新未通过门禁"
+            echo ""
+            echo "新版本：\`${{ steps.resolve.outputs.version }}\`（versionCode \`${{ steps.resolve.outputs.version_code }}\`）"
+            echo ""
+            echo "静态反查未能唯一收敛核心类/字段，仓库签名保持原样，避免把能用的签名改坏。"
+            echo "请查看本 run 日志中的 \`[GATE]\` 行与 \`WechatSigScan\` 输出，必要时人工核对后更新。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit updated signature to repo
+        if: steps.scan.outputs.scan_status == 'ok'
+        shell: bash
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
+          CUR_VERSION: ${{ steps.resolve.outputs.cur_version }}
+        run: |
+          set -euo pipefail
+          cp /tmp/new_signatures.json app/src/main/assets/wechat_signatures.json
+          # 校验产出 JSON 结构与版本号
+          jq -e --arg v "$VERSION" '.wechatVersion == $v and (.classes.ConversationAdapter // "" | length > 0) and (.classes.ConversationMenuListener // "" | length > 0)' \
+            app/src/main/assets/wechat_signatures.json > /dev/null
+
+          echo "### 微信签名已自动更新" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 项 | 旧 | 新 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 微信版本 | \`$CUR_VERSION\` | \`$VERSION\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| versionCode | - | \`$VERSION_CODE\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| revision | - | \`$(jq -r .revision app/src/main/assets/wechat_signatures.json)\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "修改明细：" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.classes | to_entries[] | "  \(.key) = \(.value)"' app/src/main/assets/wechat_signatures.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          if git diff --quiet -- app/src/main/assets/wechat_signatures.json; then
+            echo "::notice::签名内容无变化，无需提交"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add app/src/main/assets/wechat_signatures.json
+          git commit -m "chore(signature): auto-update to WeChat $VERSION ($VERSION_CODE)"
+          git push origin HEAD:main
+          echo "::notice::已提交微信 $VERSION 签名到 main，publish-signature 将同步镜像"
