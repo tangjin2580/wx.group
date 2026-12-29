@@ -154,6 +154,8 @@ jobs:
             --replace-needed libdl.so libdl.so.2 \
             --replace-needed libc.so libc.so.6 \
             /tmp/sigtools/libdexkit.so
+          # 中和 bionic 的 GNU 符号版本要求（version `LIBC' not found）
+          python3 tools/patch_dexkit_elf.py /tmp/sigtools/libdexkit.so
           cat > /tmp/sigtools/bionic_shim.c <<'EOF'
           #include <stdarg.h>
           #include <stdio.h>
