@@ -154,25 +154,40 @@ jobs:
             --replace-needed libdl.so libdl.so.2 \
             --replace-needed libc.so libc.so.6 \
             /tmp/sigtools/libdexkit.so
-          # 中和 bionic 的 GNU 符号版本要求（version `LIBC' not found）
-          python3 tools/patch_dexkit_elf.py /tmp/sigtools/libdexkit.so
+          # 中和 bionic 的 GNU 符号版本要求（version `LIBC' not found），
+          # 并去掉对 bionic 私有符号 __sF（FILE 数组）的动态重定位（undefined symbol: __sF）
+          python3 tools/patch_dexkit_elf.py --strip-symbol __sF /tmp/sigtools/libdexkit.so
           cat > /tmp/sigtools/bionic_shim.c <<'EOF'
           #include <stdarg.h>
           #include <stdio.h>
           #include <stdlib.h>
           #include <fcntl.h>
-          extern int *__errno_location(void);
+          #include <errno.h>
           int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
               (void)prio; (void)tag; (void)fmt; return 0;
           }
-          int *__errno(void) { return __errno_location(); }
+          int *__errno(void) { return &errno; }
           void __assert2(const char *file, int line, const char *func, const char *expr) {
               fprintf(stderr, "assertion failed: %s:%d %s: %s\n", file, line, func, expr);
               abort();
           }
           int __open_2(const char *path, int flags) { return open(path, flags); }
           EOF
-          gcc -shared -fPIC -o /tmp/sigtools/liblog.so /tmp/sigtools/bionic_shim.c
+          # --version-script：shim 只导出上面 4 个 bionic 专有符号，
+          # 不能把 abort/fopen/malloc 等再导出，否则会和 glibc 的同名符号冲突。
+          cat > /tmp/sigtools/bionic_shim.ver <<'EOF'
+          {
+            global:
+              __android_log_print;
+              __assert2;
+              __errno;
+              __open_2;
+            local: *;
+          };
+          EOF
+          gcc -shared -fPIC -Wl,--version-script=/tmp/sigtools/bionic_shim.ver \
+            -o /tmp/sigtools/liblog.so /tmp/sigtools/bionic_shim.c
+          echo "liblog.so exports:" $(nm -D --defined-only /tmp/sigtools/liblog.so | awk '{print $3}' | tr '\n' ' ')
           echo "DT_NEEDED after patchelf:" $(patchelf --print-needed /tmp/sigtools/libdexkit.so)
           echo "DexKit CLI 就绪"
 
