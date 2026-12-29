@@ -140,19 +140,38 @@ jobs:
             -o /tmp/sigtools/kotlin-stdlib.jar
           javac -cp "/tmp/sigtools/aar/classes.jar:/tmp/sigtools/kotlin-stdlib.jar" \
             -d /tmp/sigtools/classes tools/WechatSigScan.java
-          # libdexkit.so 是 Android NDK 构建，NEEDED 含 libc.so / LIBC / libz.so / liblog.so /
-          # libm.so / libdl.so / libdexkit.so 等 Android 命名；Linux runner 上没有这些名字。
-          # 编译同名空 stub 满足 DT_NEEDED，实际函数符号由 JVM 已加载的真实 libc/libm/libz 提供。
+          # libdexkit.so 是 Android NDK 构建，DT_NEEDED 为 libz.so / liblog.so / libm.so /
+          # libdl.so / libc.so 等 Android 命名。用 patchelf 映射到 Linux 真实系统库，
+          # 仅对 bionic 专有符号（__android_log_print / __errno / __assert2 / __open_2）
+          # 提供 liblog.so shim，避免空 stub 顶替 libc 造成 __sF@LIBC 符号版本错误。
           cp /tmp/sigtools/aar/jni/x86_64/libdexkit.so /tmp/sigtools/libdexkit.so
-          cat > /tmp/sigtools/stub.c <<'EOF'
+          if ! command -v patchelf >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq patchelf
+          fi
+          patchelf \
+            --replace-needed libz.so libz.so.1 \
+            --replace-needed libm.so libm.so.6 \
+            --replace-needed libdl.so libdl.so.2 \
+            --replace-needed libc.so libc.so.6 \
+            /tmp/sigtools/libdexkit.so
+          cat > /tmp/sigtools/bionic_shim.c <<'EOF'
+          #include <stdarg.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <fcntl.h>
+          extern int *__errno_location(void);
           int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
               (void)prio; (void)tag; (void)fmt; return 0;
           }
+          int *__errno(void) { return __errno_location(); }
+          void __assert2(const char *file, int line, const char *func, const char *expr) {
+              fprintf(stderr, "assertion failed: %s:%d %s: %s\n", file, line, func, expr);
+              abort();
+          }
+          int __open_2(const char *path, int flags) { return open(path, flags); }
           EOF
-          gcc -shared -fPIC -o /tmp/sigtools/stub.so /tmp/sigtools/stub.c
-          for n in libc.so LIBC libz.so liblog.so libm.so libdl.so; do
-            cp /tmp/sigtools/stub.so "/tmp/sigtools/$n"
-          done
+          gcc -shared -fPIC -o /tmp/sigtools/liblog.so /tmp/sigtools/bionic_shim.c
+          echo "DT_NEEDED after patchelf:" $(patchelf --print-needed /tmp/sigtools/libdexkit.so)
           echo "DexKit CLI 就绪"
 
       - name: Static analyze signatures
