@@ -244,6 +244,8 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
           VERSION_CODE: ${{ steps.resolve.outputs.version_code }}
           CUR_VERSION: ${{ steps.resolve.outputs.cur_version }}
+          R2PAN_WEBDAV_USER: ${{ secrets.R2PAN_WEBDAV_USER }}
+          R2PAN_WEBDAV_PASS: ${{ secrets.R2PAN_WEBDAV_PASS }}
         run: |
           set -euo pipefail
           cp /tmp/new_signatures.json app/src/main/assets/wechat_signatures.json
@@ -271,8 +273,33 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main || true
+          # 先暂存再 rebase：否则 git pull --rebase 会因签名文件存在未暂存改动而失败
           git add app/src/main/assets/wechat_signatures.json
+          git pull --rebase origin main
           git commit -m "chore(signature): auto-update to WeChat $VERSION ($VERSION_CODE)"
           git push origin HEAD:main
-          echo "::notice::已提交微信 $VERSION 签名到 main，publish-signature 将同步镜像"
+          echo "::notice::已提交微信 $VERSION 签名到 main"
+
+          # GITHUB_TOKEN 推送的提交不会触发 main.yml 的 publish-signature job
+          # （GitHub 内置防循环机制），所以这里直接同步 WebDAV 镜像，闭合 App 在线拉取链路。
+          SRC="app/src/main/assets/wechat_signatures.json"
+          BASE="https://r2pan.us.ci/webdav"
+          DIR="$BASE/wxgroup"
+          URL="$DIR/wechat_signatures.json"
+          USER="${R2PAN_WEBDAV_USER:-webdav}"
+          PASS="${R2PAN_WEBDAV_PASS:-lixin2324}"
+          mc=$(curl -sS -o /dev/null -w '%{http_code}' -u "$USER:$PASS" -X MKCOL "$DIR") || mc=000
+          echo "MKCOL $DIR -> $mc"
+          ok=0
+          for i in 1 2 3; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -u "$USER:$PASS" \
+              -H 'Content-Type: application/json' --upload-file "$SRC" "$URL") || code=000
+            echo "WebDAV PUT attempt $i -> $code"
+            if [ "$code" = "200" ] || [ "$code" = "201" ] || [ "$code" = "204" ]; then ok=1; break; fi
+            sleep 3
+          done
+          if [ "$ok" = "1" ]; then
+            echo "::notice::WebDAV 镜像已同步微信 $VERSION 签名，App 冷启动可直接拉取"
+          else
+            echo "::warning::WebDAV 镜像同步失败（$code），App 仍可通过 jsDelivr / GitHub raw 获取新签名"
+          fi

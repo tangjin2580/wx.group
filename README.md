@@ -11,7 +11,7 @@
 - ✅ **完全离线**：无账号、无联网（仅「检查更新」按需访问 GitHub）、无任何服务端校验，分组数据只存在本机。
 - ✅ **libxposed API 102**：基于 `io.github.libxposed:api:102.0.0`（LSPosed 新版 API），旧代码风格通过 `xp/` 薄封装层保留。
 - ✅ **Jetpack Compose + Material 3 设置界面**（v1.0.0 重做）：「海盐薄荷」主题，底部三 Tab（首页 / 分组 / 设置），深浅色跟随系统，与微信内渲染共用同一套取色。
-- ✅ **签名零配置起步 + 自动跟进**：内置微信 8.0.79 的实测 Hook 签名，安装即用；GitHub Action 每周自动从微信官网拉最新 APK、静态反查并提交签名到仓库，App 冷启动后台静默从仓库/镜像拉取新签名（微信更新无需发新版 App）；签名页也提供「版本匹配状态行 / 一键填充内置 / 在线获取最新」。
+- ✅ **签名零配置起步 + 自动跟进**：内置微信 8.0.81 的实测/自动反查 Hook 签名，安装即用；GitHub Action 每周自动从微信官网拉最新 APK、静态反查并提交签名到仓库，App 冷启动后台静默从仓库/镜像拉取新签名（微信更新无需发新版 App）；签名页也提供「版本匹配状态行 / 一键填充内置 / 在线获取最新」。
 - ✅ **实时生效**：模块 App 里改分组 / 偏好 / 主题，经镜像通道 + Provider 通知，微信侧秒级自动刷新，无需重启微信。
 - ✅ **防御式 Hook**：每个 Hook 都包 try/catch + 日志，单条签名失效只会静默跳过该功能，不会崩微信。
 - ✅ **微信 8.0.78 适配**：会话适配器与长按菜单宿主类名随版本变更（如 `iq5/a1`→`jo5/y0`、`x3`→`s3`），经 DexKit 限包反查 + Hook 运行时动态锚定自动收编，无需手动改签名即可挂载。
@@ -86,11 +86,13 @@ App 里那个「私有 WebDAV 镜像」不再是手工传的 —— 只要往仓
 
 | 项 | 说明 |
 | --- | --- |
-| 触发 | 每周一 10:00（北京时间，`cron: '0 2 * * 1'`）+ 手动 `workflow_dispatch`（支持 `force` 强制重扫、指定 `apk_url`） |
+| 触发 | 每周一 10:00（北京时间，`cron: '0 2 * * 1'`）+ 手动 `workflow_dispatch`（支持 `force` 强制重扫、`apk_url` 指定直链、`diagnose` 只打印反查候选不提交） |
 | 拉取 | 从 `https://weixin.qq.com/` 解析最新 Android 64 位官方 APK 直链与版本号；与仓库 `wechat_signatures.json` 的 `wechatVersion` 相同则跳过 |
-| 解析 | 下载 APK → 用 DexKit 2.3.0 运行 `tools/WechatSigScan.java` 静态反查（核心类/字段 + 已读方法强证据）→ `revision` +1 产出新签名 |
+| 解析 | 下载 APK → 用 DexKit 2.3.0 运行 `tools/WechatSigScan.java` 静态反查（`Storage` 由会话 TAG 锚定；`ConversationAdapter` 用 `getItem(int)` 方法体精确引用会话对象类 ∩ `BaseAdapter+getView+getItem` 收敛，规避 8.0.81 起返回类型被 R8 擦除为 `Object`；`ConversationMenuListener` 由 `onCreateContextMenu ∩ onItemLongClick` 收敛；字段按 DB 列名 + 类型）→ `revision` +1 产出新签名 |
 | 门禁 | 核心项未唯一收敛时退出码 3，**不覆盖仓库签名**，避免把能用的签名改坏；日志 `[GATE]` 与 Job Summary 给出失败原因 |
-| 提交 | 门禁通过才 commit 到 `main`，随后 `publish-signature` 自动同步 WebDAV 镜像 |
+| 提交 + 镜像 | 门禁通过才 commit 到 `main`，并在同一 Job 内直接 PUT 到 WebDAV 镜像（`GITHUB_TOKEN` 的 push 不会触发 `main.yml`，故不依赖 `publish-signature`） |
+
+实测：8.0.81（versionCode 3240）已由该流水线自动产出 `revision=8`，唯一收敛 `Storage=com.tencent.mm.storage.g`、`ConversationAdapter=com.tencent.mm.ui.conversation.ic`、`ConversationMenuListener=com.tencent.mm.ui.conversation.x3` 及 5 个会话字段（见签名文件 `_analysis` 段）。
 
 Linux runner 加载 Android NDK 版 `libdexkit.so` 的兼容处理见 `tools/patch_dexkit_elf.py`（`patchelf` 映射系统库名 + 中和 bionic `LIBC` 符号版本要求 + 仅对 `__android_log_print` / `__errno` / `__assert2` / `__open_2` 提供 shim）。
 
@@ -225,8 +227,9 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 
 ### 未发布（v1.6.3 候选）
 
-- **自动跟进微信签名**：新增 `.github/workflows/auto-signature.yml`（每周一 + 手动触发）与 `tools/WechatSigScan.java`、`tools/patch_dexkit_elf.py`，自动拉官网最新 APK → DexKit 静态反查 → 门禁通过才提交 `wechat_signatures.json` 到仓库，再由 `publish-signature` 同步 WebDAV 镜像。
+- **自动跟进微信签名**：新增 `.github/workflows/auto-signature.yml`（每周一 + 手动触发）与 `tools/WechatSigScan.java`、`tools/patch_dexkit_elf.py`，自动拉官网最新 APK → DexKit 静态反查 → 门禁通过才提交 `wechat_signatures.json` 到仓库并直接同步 WebDAV 镜像；已实测产出微信 8.0.81 `revision=8` 签名。
 - **App 端冷启动静默拉取**：新增 `core/OnlineSignature.kt`，`WxGroupApp` 启动后台从仓库/镜像拉取新签名（6 小时节流、防降级、失败静默）；`SignatureActivity` 与后台共用同一份四级源配置。微信更新后无需发新版 App 即可拿到新签名。
+- **离线分析器同步收敛**：`core/SignatureAnalyzer.kt` 增加 `getItem(int)` 方法体精确引用会话对象类的强证据，与 CI 的 8.0.81+ 适配器反查规则一致。
 
 ### v1.6.2（2026-12-28）
 

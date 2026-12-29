@@ -243,6 +243,19 @@ object SignatureAnalyzer {
             paramTypes("int")
         }.filter { it.returnTypeName.startsWith("com.tencent.mm.storage") }
             .map { it.declaredClassName })
+
+        // ②b 8.0.81+ R8 把 getItem(int) 的返回类型擦除为 Object，② 失效。
+        //     改用「getItem(int) 方法体精确引用了 ① 收敛出的会话对象类」作强证据，
+        //     再与 ② 的 BaseAdapter + getView + getItem 候选取交集收敛。
+        val storageCls = acc["Storage"]?.singleOrNull()
+        val adapterByBodyExact = if (storageCls == null) emptyList() else
+            findMethods(bridge, "com.tencent.mm") {
+                name = "getItem"
+                paramTypes("int")
+            }.filter { m -> methodMentionsClass(m, storageCls) }
+                .map { it.declaredClassName }
+        add("ConversationAdapterByBodyExact", adapterByBodyExact)
+
         // 兜底：BaseAdapter + getView(+getItem) 结构特征。
         //    单独 getView 在微信里能扫出 140+ 个（各种列表都有），所以这里尽量把
         //    getItem(int) 也一起卡上（DexKit 的 methods 多个 add 是「与」语义）。
@@ -357,6 +370,18 @@ object SignatureAnalyzer {
                 add("fieldHit:${probe.key}", listOf(hit))
             }
         }
+    }
+
+    /** getItem(int) 方法体是否精确引用了会话对象类（字段类型 / 调用声明类 / 返回类型） */
+    private fun methodMentionsClass(
+        m: org.luckypray.dexkit.result.MethodData,
+        cls: String
+    ): Boolean {
+        val hit = { t: String? -> t != null && (t == cls || t.startsWith("$cls$")) }
+        val fields = runCatching { m.usingFields }.getOrNull().orEmpty()
+        if (fields.any { hit(it.field.typeName) }) return true
+        val invokes = runCatching { m.invokes }.getOrNull().orEmpty()
+        return invokes.any { hit(it.declaredClassName) || hit(it.returnTypeName) }
     }
 
     /** 一个逻辑字段的识别规则 */
@@ -486,17 +511,22 @@ object SignatureAnalyzer {
         out.add(pick("Storage", "会话对象类", "声明了 field_username / field_flag 的存储类"))
 
         // 会话适配器（ListView）：三档证据，取第一个能收敛到唯一答案的。
-        //   A. getItem(int) 返回「com.tencent.mm.storage.*」  —— 最强
+        //   A. getItem(int) 返回「com.tencent.mm.storage.*」        —— 8.0.78/79 最强
+        //   A2. getItem(int) 方法体精确引用会话对象类 ∩ BaseAdapter  —— 8.0.81+ 最强
         //   B. BaseAdapter + getView + getItem
         //   C. BaseAdapter + getView                          —— 最弱，微信里有一百多个
         val a = acc["ConversationAdapter"]?.toList() ?: emptyList()
+        val exact = (acc["ConversationAdapterByBodyExact"] ?: emptySet())
+            .intersect((acc["ConversationAdapterFallback2"] ?: emptySet()).toSet()).toList()
         val b = acc["ConversationAdapterFallback2"]?.toList() ?: emptyList()
         val c = acc["ConversationAdapterFallback"]?.toList() ?: emptyList()
         out.add(
             when {
                 a.size == 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", a[0], Level.OK, a, "getItem(int) 返回会话对象家族")
+                exact.size == 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", exact[0], Level.OK, exact, "getItem(int) 方法体引用会话对象类")
                 b.size == 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", b[0], Level.OK, b, "BaseAdapter + getView + getItem")
                 a.size > 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", null, Level.AMBIGUOUS, a, "getItem(int) 返回会话对象家族")
+                exact.size > 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", null, Level.AMBIGUOUS, exact, "getItem(int) 方法体引用会话对象类")
                 b.size > 1 -> Finding("ConversationAdapter", "会话适配器(ListView)", null, Level.AMBIGUOUS, b, "BaseAdapter + getView + getItem")
                 else -> Finding("ConversationAdapter", "会话适配器(ListView)", null, Level.MISSING, c, "BaseAdapter + getView（弱特征，候选过多不采用）")
             }
