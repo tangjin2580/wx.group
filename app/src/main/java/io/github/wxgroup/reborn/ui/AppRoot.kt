@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +42,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -75,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.wxgroup.reborn.R
+import io.github.wxgroup.reborn.core.HostPackages
 import io.github.wxgroup.reborn.core.Updater
 import io.github.wxgroup.reborn.ui.GroupManageActivity
 import io.github.wxgroup.reborn.ui.LogActivity
@@ -137,6 +141,8 @@ fun AppRoot(vm: AppViewModel) {
         var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
         // 主题页：从设置进，作为一层覆盖展示（返回即回到底部 Tab）
         var themeOpen by rememberSaveable { mutableStateOf(false) }
+        // 目标微信实例选择器（主微信 / 系统分身 / 改包名分身）
+        var targetPickerOpen by rememberSaveable { mutableStateOf(false) }
         // 签名分析器：同主题页，作为一层覆盖展示
         var analyzerOpen by rememberSaveable { mutableStateOf(false) }
         // 统一的 Snackbar 通道：删除撤销、创建/重命名反馈都走这里，
@@ -374,6 +380,7 @@ fun AppRoot(vm: AppViewModel) {
                             contentPadding = contentPadding,
                             onGuideToggle = vm::toggleGuide,
                             onOpenSignature = openSignature,
+                            onPickTarget = { targetPickerOpen = true },
                             onQuick = { action ->
                                 when (action) {
                                     QuickAction.NEW_GROUP -> openMembers()
@@ -422,7 +429,90 @@ fun AppRoot(vm: AppViewModel) {
                 }
             }
         }
+        if (targetPickerOpen) {
+            TargetPickerDialog(
+                current = home.target,
+                onDismiss = { targetPickerOpen = false },
+                onSelect = { t ->
+                    vm.selectTarget(t)
+                    targetPickerOpen = false
+                }
+            )
+        }
     }
+}
+
+/**
+ * 目标微信实例选择弹窗。
+ *
+ * 自动列出所有已安装的微信家族包（含多用户分身）；
+ * 若虚拟空间里的分身包名不可见，也可手动输入包名（主用户），
+ * 这样任何形态的分身都能被配置与管理。
+ */
+@Composable
+private fun TargetPickerDialog(
+    current: HostPackages.Target,
+    onDismiss: () -> Unit,
+    onSelect: (HostPackages.Target) -> Unit
+) {
+    val ctx = LocalContext.current
+    val candidates = remember { HostPackages.candidates(ctx) }
+    var custom by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("目标微信实例") },
+        text = {
+            Column {
+                Text(
+                    "选择要管理的微信；主微信与分身的分组、设置、签名互相独立。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.textSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                candidates.forEach { t ->
+                    val selected = t.scope == current.scope
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(t) }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selected) "● ${t.displayName}" else t.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (selected) LocalAppColors.current.primary
+                                else LocalAppColors.current.textPrimary
+                            )
+                            Text(
+                                text = t.pkg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSecondary
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = LocalAppColors.current.glassBorder)
+                }
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = custom,
+                    onValueChange = { custom = it },
+                    singleLine = true,
+                    placeholder = { Text("手动输入分身包名，如 com.tencent.mm.clone") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(
+                    enabled = custom.trim().isNotBlank(),
+                    onClick = {
+                        val pkg = custom.trim()
+                        if (pkg.isNotBlank()) onSelect(HostPackages.Target(pkg, 0, pkg))
+                    }
+                ) { Text("使用输入的包名") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }
 
 /**

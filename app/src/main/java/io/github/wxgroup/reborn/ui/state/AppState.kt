@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import io.github.wxgroup.reborn.core.GroupNameRules
 import io.github.wxgroup.reborn.core.GroupStore
 import io.github.wxgroup.reborn.core.GroupTheme
+import io.github.wxgroup.reborn.core.HostPackages
 import io.github.wxgroup.reborn.core.RunLog
 import io.github.wxgroup.reborn.core.SignatureAnalyzer
 import io.github.wxgroup.reborn.core.WxGroup
@@ -67,6 +68,8 @@ data class HomeUiState(
     val channelReady: Boolean = false,
     /** 微信进程最近一次跑过 Hook 的时间戳（0 = 从未跑过，即 LSPosed 未生效） */
     val hookLastRunAt: Long = 0L,
+    /** 当前配置/管理的微信实例（主微信 / 多用户分身 / 改包名分身） */
+    val target: HostPackages.Target = HostPackages.Target(HostPackages.OFFICIAL_WECHAT),
     val wechatInstalled: Boolean = false,
     val wechatVersion: String = "",
     val signatureStatus: SignatureStatus = SignatureStatus.MISSING,
@@ -165,13 +168,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             "尚未获得有效方法签名"
         }
+        val target = HostPackages.selected(ctx)
         val wxVersion = GroupStore.installedWechatVersion(ctx)
         _home.value = HomeUiState(
             appVersion = appVersion(),
-            channelReady = GroupStore.mirrorsReady(),
+            channelReady = GroupStore.mirrorsReady(ctx),
             // Hook 侧每 800ms 去抖落盘一次运行日志；能读到 savedAt 就说明
             // 微信进程确实加载过本模块（LSPosed 已激活且作用域勾了微信）
             hookLastRunAt = RunLog.readMirror()?.savedAt ?: 0L,
+            target = target,
             wechatInstalled = wxVersion != null,
             wechatVersion = wxVersion ?: "未安装",
             signatureStatus = status,
@@ -364,6 +369,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * 切换目标微信实例（主微信 / 系统分身 / 改包名分身）。
+     * 分组、偏好、签名、运行日志都按 scope 隔离，切换后各自独立。
+     */
+    fun selectTarget(target: HostPackages.Target) {
+        HostPackages.select(ctx, target.pkg, target.user)
+        RunLog.setScope(target.scope)
+        GroupStore.ensureDefaults(ctx)
+        if (!GroupStore.mirrorsReady(ctx)) {
+            Thread { GroupStore.provisionMirrorsWithRoot(ctx) }
+                .apply { isDaemon = true }.start()
+        }
+        refreshAll()
+    }
+
     /** 折叠说明的展开 / 收起 */
     fun toggleGuide() {
         _home.update { it.copy(guideExpanded = !it.guideExpanded) }
@@ -373,9 +393,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val TAG = "WxGroupApp"
 
         private val GUIDE_TEXT = buildString {
-            appendLine("1. 在 LSPosed 里激活本模块，并勾选作用域「微信」。")
-            appendLine("2. 签名通常已内置；如版本不匹配，到「微信签名配置」在线获取或手动填写。")
-            appendLine("3. 强停微信后重新打开，会话列表顶部就会出现收纳组。")
+            appendLine("1. 在 LSPosed 里激活本模块，勾选「微信」；分身若是改包名，也需要把分身包加入作用域。")
+            appendLine("2. 首页「目标微信实例」可切换主微信/分身，两边分组与设置互相独立。")
+            appendLine("3. 签名通常已内置；如版本不匹配，到「微信签名配置」在线获取或手动填写。")
+            appendLine("4. 强停目标微信后重新打开，会话列表顶部就会出现收纳组。")
         }
     }
 }

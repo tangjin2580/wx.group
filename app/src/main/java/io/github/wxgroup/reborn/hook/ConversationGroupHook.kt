@@ -342,6 +342,10 @@ class ConversationGroupHook {
     // ==================================================================================
     fun setup(context: Context) {
         appContext = context
+        // 绑定当前宿主作用域（主微信 / 多用户分身 / 改包名分身各自独立的数据目录与镜像）
+        val scope = io.github.wxgroup.reborn.core.HostPackages.scopeOf(context)
+        GroupStore.setHookScope(scope, context.filesDir)
+        log("宿主作用域: scope=$scope pkg=${context.packageName} dataDir=${context.applicationInfo?.dataDir}")
         val s = GroupStore.getSignaturesXposed(context)
         if (s == null) {
             log("无法读取签名配置，收纳组功能不生效")

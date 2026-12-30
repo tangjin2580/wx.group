@@ -557,14 +557,17 @@ private fun tryResolveChain(
 private fun collectStorageDexPaths(hook: ConversationGroupHook): List<String> {
     val out = LinkedHashSet<String>()
     runCatching {
+        val pkg = hook.appContext?.packageName ?: "com.tencent.mm"
         @Suppress("DEPRECATION")
-        hook.appContext?.packageManager?.getApplicationInfo("com.tencent.mm", 0)?.let { ai ->
+        hook.appContext?.packageManager?.getApplicationInfo(pkg, 0)?.let { ai ->
             ai.sourceDir?.let { out.add(it) }
             ai.splitSourceDirs?.forEach { out.add(it) }
         }
     }
     runCatching {
-        File("/data/user/0/com.tencent.mm/tinker")
+        val dir = hook.appContext?.applicationInfo?.dataDir
+            ?: "/data/user/0/${hook.appContext?.packageName ?: "com.tencent.mm"}"
+        File("$dir/tinker")
             .listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }?.take(6)
             ?.forEach { patch ->
                 patch.listFiles()?.filter { it.name.startsWith("dex") }?.forEach { dexDir ->

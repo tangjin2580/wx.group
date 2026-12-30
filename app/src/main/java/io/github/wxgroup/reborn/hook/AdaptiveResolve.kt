@@ -158,8 +158,10 @@ object DexKitResolver {
             // base.apk 之外，把 Tinker patch dex 也扫上（3200 的真实类在 patch 里）
             val apkPaths = LinkedHashSet<String>()
             context.applicationInfo?.sourceDir?.let { apkPaths.add(it) }
+            val dataDir = context.applicationInfo?.dataDir
+                ?: "/data/user/0/${context.packageName}"
             runCatching {
-                File("/data/user/0/com.tencent.mm/tinker")
+                File("$dataDir/tinker")
                     .listFiles()?.filter { it.isDirectory }?.forEach { patch ->
                         patch.listFiles()?.filter { it.name.startsWith("dex") }?.forEach { dexDir ->
                             dexDir.listFiles()?.filter { it.name.endsWith(".apk") }?.forEach {

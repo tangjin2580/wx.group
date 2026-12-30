@@ -44,11 +44,15 @@ object GroupStore {
      * 跨进程可读缓存文件：/data/local/tmp/ 是 1777（world-writable）且 SELinux 对 untrusted_app 可读，
      * 微信进程能直接读这里。模块 App 把分组镜像到此文件，微信即可读取（绕过 AppsFilter 对 Provider /
      * createPackageContext 的封锁，以及 app_data_file 跨应用 SELinux 限制）。
+     *
+     * 分身适配：/data/local/tmp 在所有用户间共享，因此镜像文件名带宿主 [scope]，
+     * 主微信与分身（多用户同包名或改包名）各自一套，互不串数据。
+     * 主用户官方微信沿用旧文件名，保证旧安装升级后数据不丢。
      */
-    private const val TMP_GROUPS = "/data/local/tmp/wxgroup_reborn_groups.json"
+    private fun tmpGroups(scope: String): String = tmpPath(scope, "groups")
 
-    /** 偏好设置的跨进程镜像（同 TMP_GROUPS 的通道，见 WxSettings 注释） */
-    private const val TMP_SETTINGS = "/data/local/tmp/wxgroup_reborn_settings.json"
+    /** 偏好设置的跨进程镜像（同 tmpGroups 的通道，见 WxSettings 注释） */
+    private fun tmpSettings(scope: String): String = tmpPath(scope, "settings")
 
     /**
      * 签名分析器产物的跨进程镜像。
@@ -58,29 +62,97 @@ object GroupStore {
      * 「加载微信签名: version=8.0.79」说明用的还是内置那份），而 /data/local/tmp
      * 这条通道已验证可用（分组与偏好都靠它）。
      */
-    private const val TMP_SIGNATURE = "/data/local/tmp/wxgroup_reborn_signature.json"
+    private fun tmpSignature(scope: String): String = tmpPath(scope, "signature")
 
-    /** 微信私有目录里的偏好落点（微信侧一般不写它，仅作兼容读取） */
-    private val CHATGROUP_SETTINGS_FILES = listOf(
+    /** 运行日志镜像路径（供 RunLog 使用） */
+    fun tmpLog(scope: String): String = tmpPath(scope, "log")
+
+    private fun tmpPath(scope: String, kind: String): String =
+        if (scope == HostPackages.OFFICIAL_WECHAT) {
+            "/data/local/tmp/wxgroup_reborn_$kind.json"
+        } else {
+            "/data/local/tmp/wxgroup_reborn_${scope}_$kind.json"
+        }
+
+    /** 兼容旧安装：主微信私有目录里的固定落点 */
+    private val LEGACY_CHATGROUP_SETTINGS_FILES = listOf(
         "/data/user/0/com.tencent.mm/files/chatgroup_settings.json",
         "/data/data/com.tencent.mm/files/chatgroup_settings.json"
     )
-
-    /**
-     * 微信私有目录里的分组落点。
-     *
-     * 模块的 Hook 跑在微信进程里，和微信同一个 uid，所以能直接读写微信私有目录下的
-     * 这个文件：
-     *     /data/user/0/com.tencent.mm/files/chatgroup_groups.json
-     * 内容是一个裸 JSON 数组：[{"id":..,"name":..,"members":[..]}]
-     *
-     * 而模块 App 是另一个 uid，读不到微信私有目录，只能靠 /data/local/tmp 镜像同步。
-     * 两个入口都保留：微信进程优先读这个文件，读不到再退回镜像。
-     */
-    private val CHATGROUP_FILES = listOf(
+    private val LEGACY_CHATGROUP_FILES = listOf(
         "/data/user/0/com.tencent.mm/files/chatgroup_groups.json",
         "/data/data/com.tencent.mm/files/chatgroup_groups.json"
     )
+
+    /** 微信私有目录里的偏好落点（由 Hook 侧宿主 filesDir 推导，兼容旧固定路径） */
+    private fun chatgroupSettingsFiles(scope: String): List<String> {
+        val out = ArrayList<String>()
+        hookFilesDir?.let { out.add("$it/chatgroup_settings.json") }
+        if (scope == HostPackages.OFFICIAL_WECHAT) out.addAll(LEGACY_CHATGROUP_SETTINGS_FILES)
+        return out.distinct()
+    }
+
+    /**
+     * 微信私有目录里的分组落点（由 Hook 侧宿主 filesDir 推导，兼容旧固定路径）。
+     *
+     * 模块的 Hook 跑在微信进程里，和微信同一个 uid，所以能直接读写宿主私有目录
+     * 的 files/chatgroup_groups.json（主微信、多用户分身、改包名分身各自独立）；
+     * 模块 App 是另一个 uid，读不到，只能靠 /data/local/tmp 镜像同步。
+     */
+    private fun chatgroupFiles(scope: String): List<String> {
+        val out = ArrayList<String>()
+        hookFilesDir?.let { out.add("$it/chatgroup_groups.json") }
+        if (scope == HostPackages.OFFICIAL_WECHAT) out.addAll(LEGACY_CHATGROUP_FILES)
+        return out.distinct()
+    }
+
+    /** Hook 进程当前宿主作用域与 filesDir（由 ConversationGroupHook.setup 注入） */
+    @Volatile
+    private var hookScopeState: String = ""
+    @Volatile
+    private var hookFilesDir: String? = null
+
+    fun setHookScope(scope: String, filesDir: java.io.File?) {
+        hookScopeState = scope
+        hookFilesDir = filesDir?.path
+        settingsCacheText = null
+        settingsCacheAt = 0L
+        RunLog.setScope(scope)
+    }
+
+    /** Hook 侧作用域（未注入时按官方主微信，保证单测/旧调用不退化） */
+    private fun hookScope(): String = hookScopeState.ifEmpty { HostPackages.OFFICIAL_WECHAT }
+
+    /** 模块 App 侧：当前选中目标实例的作用域 */
+    fun appScope(ctx: Context): String = HostPackages.selected(ctx).scope
+
+    /** App 侧按作用域隔离 SharedPreferences（默认作用域沿用旧名，老数据无缝继承） */
+    private fun prefs(ctx: Context, scope: String): SharedPreferences =
+        ctx.getSharedPreferences(
+            if (scope == HostPackages.OFFICIAL_WECHAT) PREFS else "${PREFS}_$scope",
+            Context.MODE_PRIVATE
+        )
+
+    /**
+     * 全局共享偏好（永远指向旧名 [PREFS]）。
+     *
+     * 分析器产物按「微信版本」缓存，而同一版本 APK 的混淆结构对主微信和所有分身完全一致，
+     * 因此它不属于某个 scope，必须保存在全局：否则主微信分析过的 8.0.80 签名，
+     * 分身（用户 999 / 改包名）会读不到，只能回退到内置的新版签名导致适配器类不匹配。
+     */
+    private fun globalPrefs(ctx: Context): SharedPreferences =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * Provider 按调用方作用域取数（App 侧数据，不依赖 Hook 进程状态）。
+     * 分组 / 签名按当前选中的目标实例隔离。
+     */
+    fun providerData(ctx: Context, segment: String, scope: String): String = when (segment) {
+        "groups" -> prefs(ctx, scope).getString(KEY_GROUPS, null)
+            ?: JSONObject().put("groups", JSONArray()).toString()
+        "signature" -> effectiveSignatureJson(ctx, scope) ?: ""
+        else -> ""
+    }
 
     /**
      * Provider 通道的固定 authority（**微信 Hook 侧**用这个：微信进程里拿不到本模块的
@@ -96,11 +168,10 @@ object GroupStore {
 
     // ===== 模块 App 侧（运行在模块进程） =====
 
-    fun prefs(ctx: Context): SharedPreferences =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun prefs(ctx: Context): SharedPreferences = prefs(ctx, appScope(ctx))
 
-    private fun writePref(ctx: Context, key: String, value: String) {
-        prefs(ctx).edit().putString(key, value).apply()
+    private fun writePref(ctx: Context, key: String, value: String, scope: String = appScope(ctx)) {
+        prefs(ctx, scope).edit().putString(key, value).apply()
     }
 
     /** 模块 App 首次启动确保默认签名与空分组已存在 */
@@ -143,8 +214,9 @@ object GroupStore {
      * 否则用户在微信里改的配色会被 App 里的旧副本覆盖回去。
      */
     fun getSettings(ctx: Context): WxSettings {
-        val p = prefs(ctx)
-        val f = java.io.File(TMP_SETTINGS)
+        val scope = appScope(ctx)
+        val p = prefs(ctx, scope)
+        val f = java.io.File(tmpSettings(scope))
         val mirrorStamp = if (f.exists()) fileStamp(f) else -1L
         val mine = p.getLong(KEY_SETTINGS_MIRROR_STAMP, -1L)
         if (mirrorStamp > 0 && mirrorStamp != mine) {
@@ -169,13 +241,15 @@ object GroupStore {
 
     /** 写偏好：SharedPreferences + 镜像 + 通知微信（微信侧缓存 2s TTL，很快生效） */
     fun putSettings(ctx: Context, s: WxSettings) {
+        val scope = appScope(ctx)
         val text = s.toJson().toString()
-        writePref(ctx, KEY_SETTINGS, text)
+        writePref(ctx, KEY_SETTINGS, text, scope)
         try {
-            val f = java.io.File(TMP_SETTINGS)
+            val path = tmpSettings(scope)
+            val f = java.io.File(path)
             if (atomicWriteText(f, text)) {
-                makeWorldReadable(TMP_SETTINGS)
-                prefs(ctx).edit().putLong(KEY_SETTINGS_MIRROR_STAMP, fileStamp(f)).apply()
+                makeWorldReadable(path)
+                prefs(ctx, scope).edit().putLong(KEY_SETTINGS_MIRROR_STAMP, fileStamp(f)).apply()
             }
         } catch (t: Throwable) {
             Log.e(TAG, "镜像偏好失败: ${t.message}")
@@ -193,14 +267,16 @@ object GroupStore {
      * **不碰**微信私有目录 —— 偏好本来就属于模块自己的配置空间。
      */
     fun saveSettingsXposed(s: WxSettings): Boolean {
+        val scope = hookScope()
         val text = s.toJson().toString()
-        val f = java.io.File(TMP_SETTINGS)
+        val path = tmpSettings(scope)
+        val f = java.io.File(path)
         return try {
             if (atomicWriteText(f, text)) {
-                makeWorldReadable(TMP_SETTINGS)
+                makeWorldReadable(path)
                 settingsCacheText = null
                 settingsCacheAt = 0L
-                Log.i(TAG, "微信侧已保存偏好镜像 (${text.length}字符)")
+                Log.i(TAG, "微信侧已保存偏好镜像 (${text.length}字符, scope=$scope)")
                 true
             } else {
                 Log.e(TAG, "微信侧写偏好镜像失败")
@@ -227,9 +303,10 @@ object GroupStore {
         if (settingsCacheText != null && now - settingsCacheAt < 2000L) {
             return parseSettings(settingsCacheText)
         }
+        val scope = hookScope()
         // 模块 App 只写镜像；微信私有目录那份一般不存在，存在就以更晚的为准（兼容手工放置）
-        val tmp = java.io.File(TMP_SETTINGS).takeIf { it.exists() }
-        val priv = firstExisting(CHATGROUP_SETTINGS_FILES)
+        val tmp = java.io.File(tmpSettings(scope)).takeIf { it.exists() }
+        val priv = firstExisting(chatgroupSettingsFiles(scope))
         val text = when {
             tmp == null && priv == null -> null
             tmp == null -> priv?.readText()
@@ -399,15 +476,16 @@ object GroupStore {
 
     // ===== 签名分析器产物（按微信版本缓存） =====
 
-    /** 存一份分析产物（键 = 微信版本）。同版本再次分析会覆盖 */
+    /** 存一份分析产物（键 = 微信版本）。同版本再次分析会覆盖；全局共享给所有分身实例 */
     fun saveAnalyzedSignature(ctx: Context, version: String, json: String): Boolean {
         if (version.isBlank()) return false
         return try {
             JSONObject(json)   // 先校验，别把坏 JSON 写进去
-            val root = JSONObject(prefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
+            val root = JSONObject(globalPrefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
             root.put(version, json)
-            writePref(ctx, KEY_ANALYZED, root.toString())
-            mirrorSignatureToTmp(json)      // 让微信进程真的能读到（Provider 常被 AppsFilter 拦）
+            globalPrefs(ctx).edit().putString(KEY_ANALYZED, root.toString()).apply()
+            // 镜像到每个已发现实例的作用域，让各Hook进程无需等 App 运行就能读到
+            mirrorAnalyzedToAllScopes(ctx, json)
             notifyGroupsChanged(ctx)
             Log.i(TAG, "已保存分析产物: 微信 $version")
             true
@@ -417,33 +495,47 @@ object GroupStore {
         }
     }
 
+    /** 把分析产物镜像到当前实例 + 所有已发现实例的作用域 */
+    private fun mirrorAnalyzedToAllScopes(ctx: Context, json: String) {
+        val scopes = LinkedHashSet<String>()
+        scopes.add(appScope(ctx))
+        scopes.add(HostPackages.OFFICIAL_WECHAT)
+        runCatching { scopes.addAll(HostPackages.candidates(ctx).map { it.scope }) }
+        scopes.forEach { mirrorSignatureToTmp(json, it) }
+    }
+
     /** 启动时把「匹配当前微信版本」的分析产物补写进镜像（镜像丢了也能自愈） */
     private fun syncAnalyzedMirror(ctx: Context) {
         val v = installedWechatVersion(ctx) ?: return
         val json = analyzedSignatureFor(ctx, v) ?: return
-        val f = java.io.File(TMP_SIGNATURE)
+        val f = java.io.File(tmpSignature(appScope(ctx)))
         val cur = runCatching { if (f.canRead()) f.readText() else "" }.getOrDefault("")
-        if (cur.contains(v)) return          // 镜像已是这一版，不用重写
-        mirrorSignatureToTmp(json)
+        if (!cur.contains(v)) mirrorSignatureToTmp(json, appScope(ctx))
+        // 全局 legacy 镜像也补一份：新发现的分身作用域可直接回退读取
+        val g = java.io.File(tmpSignature(HostPackages.OFFICIAL_WECHAT))
+        val gcur = runCatching { if (g.canRead()) g.readText() else "" }.getOrDefault("")
+        if (!gcur.contains(v)) mirrorSignatureToTmp(json, HostPackages.OFFICIAL_WECHAT)
     }
 
     /**
      * 把当前生效的分析产物镜像到 /data/local/tmp。
      * 文件若不存在，模块 App 在 SELinux 下建不出来，先用 root 建（同分组镜像的做法）。
      */
-    fun mirrorSignatureToTmp(json: String) {
+    @JvmOverloads
+    fun mirrorSignatureToTmp(json: String, scope: String = hookScope()) {
+        val path = tmpSignature(scope)
         try {
-            val f = java.io.File(TMP_SIGNATURE)
+            val f = java.io.File(path)
             if (!f.exists()) {
                 val p = Runtime.getRuntime().exec(
-                    arrayOf("su", "-c", "touch $TMP_SIGNATURE && chmod 666 $TMP_SIGNATURE")
+                    arrayOf("su", "-c", "umask 000 ; touch $path")
                 )
                 p.outputStream.close()
                 io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
             }
             if (atomicWriteText(f, json)) {
-                makeWorldReadable(TMP_SIGNATURE)
-                Log.i(TAG, "分析产物已镜像到 $TMP_SIGNATURE")
+                makeWorldReadable(path)
+                Log.i(TAG, "分析产物已镜像到 $path")
             } else {
                 Log.e(TAG, "分析产物镜像失败（微信进程将回退到内置签名）")
             }
@@ -452,31 +544,47 @@ object GroupStore {
         }
     }
 
-    /** 取某个微信版本的分析产物；没有返回 null */
-    fun analyzedSignatureFor(ctx: Context, version: String): String? = try {
-        val root = JSONObject(prefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
-        root.optString(version, "").takeIf { it.isNotEmpty() }
+    /** 取某个微信版本的分析产物；没有返回 null。全局优先，兼容旧的按 scope 存放 */
+    @JvmOverloads
+    fun analyzedSignatureFor(ctx: Context, version: String, scope: String = appScope(ctx)): String? = try {
+        val g = JSONObject(globalPrefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
+        g.optString(version, "").takeIf { it.isNotEmpty() }
+            ?: JSONObject(prefs(ctx, scope).getString(KEY_ANALYZED, null) ?: "{}")
+                .optString(version, "").takeIf { it.isNotEmpty() }
     } catch (_: Throwable) {
         null
     }
 
     /** 已缓存过分析产物的微信版本列表（新的在前） */
     fun analyzedVersions(ctx: Context): List<String> = try {
-        val root = JSONObject(prefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
-        root.keys().asSequence().toList().sortedDescending()
+        val keys = LinkedHashSet<String>()
+        listOf(globalPrefs(ctx), prefs(ctx)).forEach { p ->
+            val root = JSONObject(p.getString(KEY_ANALYZED, null) ?: "{}")
+            root.keys().asSequence().forEach { keys.add(it) }
+        }
+        keys.sortedDescending()
     } catch (_: Throwable) {
         emptyList()
     }
 
     fun clearAnalyzedSignature(ctx: Context, version: String) {
         try {
-            val root = JSONObject(prefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
-            root.remove(version)
-            writePref(ctx, KEY_ANALYZED, root.toString())
-            // 镜像也要一起清，否则微信进程还在用旧产物
+            val g = JSONObject(globalPrefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
+            g.remove(version)
+            globalPrefs(ctx).edit().putString(KEY_ANALYZED, g.toString()).apply()
+            val s = JSONObject(prefs(ctx).getString(KEY_ANALYZED, null) ?: "{}")
+            s.remove(version)
+            writePref(ctx, KEY_ANALYZED, s.toString())
+            // 各 scope 镜像也要一起清，否则微信进程还在用旧产物
             val cur = installedWechatVersion(ctx)
             if (cur == version) {
-                runCatching { java.io.File(TMP_SIGNATURE).takeIf { it.exists() }?.writeText("") }
+                val scopes = LinkedHashSet<String>()
+                scopes.add(appScope(ctx))
+                scopes.add(HostPackages.OFFICIAL_WECHAT)
+                runCatching { scopes.addAll(HostPackages.candidates(ctx).map { it.scope }) }
+                scopes.forEach { scope ->
+                    runCatching { java.io.File(tmpSignature(scope)).takeIf { it.exists() }?.writeText("") }
+                }
             }
             notifyGroupsChanged(ctx)
         } catch (t: Throwable) {
@@ -492,26 +600,24 @@ object GroupStore {
      * 远高于内置，微信侧的比较规则自然也会选它；这里再显式排一次，
      * 是为了让 App 侧显示与微信侧实际生效的是同一份（避免「界面说用了分析产物、Hook 却用内置」）。
      */
-    fun effectiveSignatureJson(ctx: Context): String? {
-        val v = installedWechatVersion(ctx)
-        if (!v.isNullOrBlank()) analyzedSignatureFor(ctx, v)?.let { return it }
-        return prefs(ctx).getString(KEY_SIGNATURE, null) ?: embeddedSignatureJson()
+    @JvmOverloads
+    fun effectiveSignatureJson(ctx: Context, scope: String = appScope(ctx)): String? {
+        val v = installedWechatVersion(ctx, scope)
+        if (!v.isNullOrBlank()) analyzedSignatureFor(ctx, v, scope)?.let { return it }
+        return prefs(ctx, scope).getString(KEY_SIGNATURE, null) ?: embeddedSignatureJson()
     }
 
     /** 读取默认签名 JSON 文本（来自模块 APK 的 raw 资源），供 UI 展示 */
     fun defaultSignatureJson(): String? = embeddedSignatureJson()
 
-    /** 已安装微信的版本号；未安装返回 null（供 UI 显示「微信 v8.0.79 · 内置签名已匹配」） */
-    fun installedWechatVersion(ctx: Context): String? = try {
-        @Suppress("DEPRECATION")
-        ctx.packageManager.getPackageInfo(WeChatKiller.WECHAT_PACKAGE, 0).versionName
-    } catch (_: Throwable) {
-        null
-    }
+    /** 已安装目标微信的版本号；未安装返回 null（供 UI 显示「微信 v8.0.79 · 内置签名已匹配」） */
+    @JvmOverloads
+    fun installedWechatVersion(ctx: Context, scope: String = appScope(ctx)): String? =
+        HostPackages.targetOfScope(scope)?.let { HostPackages.versionOf(it, ctx) }
 
     /**
-     * 当前进程的微信版本号。Hook 侧跑在微信进程里，packageName 就是 com.tencent.mm，
-     * 所以用它自己的包信息即可（不需要跨进程查询，也就绕开了包可见性限制）。
+     * 当前进程的微信版本号。Hook 侧跑在微信进程里，用自身包信息即可
+     * （不需要跨进程查询，也就绕开了包可见性限制；分身改包名时同样正确）。
      */
     fun wechatVersionOf(context: Context): String = try {
         @Suppress("DEPRECATION")
@@ -536,22 +642,28 @@ object GroupStore {
      * 失败则回退到模块内置 raw 资源（一定可用，不依赖任何跨进程通道）。
      */
     fun getSignaturesXposed(context: Context): WeChatSignatures? {
+        val scope = HostPackages.scopeOf(context)
         // ⓪ 分析器产物镜像：跨进程主通道，Provider 被 AppsFilter 拦时它是唯一能到的路。
         //    版本必须和当前微信一致（升级微信后旧产物自动失效，回退到内置签名）。
-        runCatching {
-            val f = java.io.File(TMP_SIGNATURE)
-            if (f.canRead()) {
-                val txt = f.readText()
-                if (txt.isNotBlank()) {
-                    val root = JSONObject(txt)
-                    val v = root.optString("wechatVersion", "")
-                    val cur = wechatVersionOf(context)
-                    if (v.isNotBlank() && (cur.isBlank() || v == cur)) {
-                        // 日志留痕：让人只用日志就能判断「到底生效的是哪一份签名」。
-                        // 以前这里只往上抛 wechatVersion，于是「分析产物没生效、悄悄回退内置」
-                        // 这种故障在日志里完全看不出来（外部也不该靠截图去猜）。
-                        Log.i(TAG, "签名来源=分析产物镜像 version=$v revision=${signatureRevision(txt)}")
-                        return WeChatSignatures.fromJson(root)
+        //    先读本 scope 镜像；为空或版本不符时再回退全局 legacy 镜像（新发现的分身作用域
+        //    可能还没来得及由模块 App 补写镜像，但同版本分析产物是全局共享的）。
+        val candidatePaths = listOf(tmpSignature(scope), tmpSignature(HostPackages.OFFICIAL_WECHAT))
+        for (path in candidatePaths) {
+            runCatching {
+                val f = java.io.File(path)
+                if (f.canRead()) {
+                    val txt = f.readText()
+                    if (txt.isNotBlank()) {
+                        val root = JSONObject(txt)
+                        val v = root.optString("wechatVersion", "")
+                        val cur = wechatVersionOf(context)
+                        if (v.isNotBlank() && (cur.isBlank() || v == cur)) {
+                            // 日志留痕：让人只用日志就能判断「到底生效的是哪一份签名」。
+                            // 以前这里只往上抛 wechatVersion，于是「分析产物没生效、悄悄回退内置」
+                            // 这种故障在日志里完全看不出来（外部也不该靠截图去猜）。
+                            Log.i(TAG, "签名来源=分析产物镜像 path=$path version=$v revision=${signatureRevision(txt)}")
+                            return WeChatSignatures.fromJson(root)
+                        }
                     }
                 }
             }
@@ -591,8 +703,10 @@ object GroupStore {
 
     /** 两份文件里取最后修改的那份（整份），都没有可用内容时返回 null */
     private fun readGroupsXposed(): List<WxGroup>? {
-        val privateFile = firstExisting(CHATGROUP_FILES)
-        val tmpFile = java.io.File(TMP_GROUPS).takeIf { it.exists() }
+        val scope = hookScope()
+        val privateFile = firstExisting(chatgroupFiles(scope))
+        val tmpPath = tmpGroups(scope)
+        val tmpFile = java.io.File(tmpPath).takeIf { it.exists() }
         val priv = readGroupsFile(privateFile)
         val tmp = readGroupsFile(tmpFile)
         if (priv == null || privateFile == null) return tmp
@@ -605,27 +719,29 @@ object GroupStore {
      * 只在明确需要时调用（启动一次、微信侧保存后），**不要**放进读路径。
      */
     fun reconcileXposed(): Int {
+        val scope = hookScope()
         val groups = readGroupsXposed() ?: return 0
         var changed = 0
         // ⚠️ 必须写完整字段（order/icon/pinned/muted）。早期版本只写 id/name/members，
         // 微信侧每次对齐都会把用户排好的顺序/图标剥掉 —— 一旦私有文件比镜像新，
         // 排序就神不知鬼不觉地回到默认（实测踩过）。
         val text = JSONArray().also { a -> groups.forEach { a.put(it.toJson()) } }.toString()
-        val f = firstExisting(CHATGROUP_FILES)
+        val f = firstExisting(chatgroupFiles(scope))
         if (f != null && runCatching { f.readText() }.getOrNull() != text) {
             if (atomicWriteText(f, text)) changed++
         }
         val tmpText = JSONObject().put(
             "groups", JSONArray().also { a -> groups.forEach { a.put(it.toJson()) } }
         ).toString()
-        val tmp = java.io.File(TMP_GROUPS)
+        val tmpPath = tmpGroups(scope)
+        val tmp = java.io.File(tmpPath)
         if (runCatching { tmp.readText() }.getOrNull() != tmpText) {
             if (atomicWriteText(tmp, tmpText)) {
-                makeWorldReadable(TMP_GROUPS)
+                makeWorldReadable(tmpPath)
                 changed++
             }
         }
-        if (changed > 0) Log.i(TAG, "分组文件已对齐: $changed 处（${groups.size} 个分组）")
+        if (changed > 0) Log.i(TAG, "分组文件已对齐: $changed 处（${groups.size} 个分组, scope=$scope）")
         return changed
     }
 
@@ -637,20 +753,22 @@ object GroupStore {
      * 镜像为空文件 / 非法 JSON（例如刚 touch 出来）时不导入，保留本地。
      */
     fun importFromTmp(ctx: Context) {
+        val scope = appScope(ctx)
+        val p = prefs(ctx, scope)
         try {
-            val f = java.io.File(TMP_GROUPS)
+            val f = java.io.File(tmpGroups(scope))
             if (!f.exists()) return
             // 镜像自上次同步后没动过 → 本地才是最新的（例如上次写镜像失败），不能被旧镜像回滚
             val stamp = fileStamp(f)
-            if (stamp == prefs(ctx).getLong(KEY_MIRROR_STAMP, Long.MIN_VALUE)) return
+            if (stamp == p.getLong(KEY_MIRROR_STAMP, Long.MIN_VALUE)) return
             val fromTmp = parseGroupsOrNull(f.readText()) ?: return
-            prefs(ctx).edit().putLong(KEY_MIRROR_STAMP, stamp).apply()
+            p.edit().putLong(KEY_MIRROR_STAMP, stamp).apply()
             val local = getGroups(ctx)
             if (sameGroups(local, fromTmp)) return
-            val root = JSONObject(prefs(ctx).getString(KEY_GROUPS, null) ?: "{}")
+            val root = JSONObject(p.getString(KEY_GROUPS, null) ?: "{}")
             root.put("groups", JSONArray().also { a -> fromTmp.forEach { a.put(it.toJson()) } })
-            writePref(ctx, KEY_GROUPS, root.toString())
-            Log.i(TAG, "已从镜像同步 ${fromTmp.size} 个分组")
+            writePref(ctx, KEY_GROUPS, root.toString(), scope)
+            Log.i(TAG, "已从镜像同步 ${fromTmp.size} 个分组 (scope=$scope)")
         } catch (t: Throwable) {
             Log.e(TAG, "从镜像导入分组失败: ${t.message}")
         }
@@ -690,8 +808,9 @@ object GroupStore {
      * 变了就主动 notifyDataSetChanged 刷新会话列表——否则用户改完分组要重启微信才看得到效果。
      */
     fun groupsStamp(): Long = try {
+        val scope = hookScope()
         var s = -1L
-        for (p in listOf(TMP_GROUPS) + CHATGROUP_FILES) {
+        for (p in listOf(tmpGroups(scope)) + chatgroupFiles(scope)) {
             val f = java.io.File(p)
             if (f.exists()) s = maxOf(s, fileStamp(f))
         }
@@ -705,11 +824,12 @@ object GroupStore {
      * Hook 侧改分组（例如在微信界面里新建/收纳）时调用，写裸数组格式。
      */
     fun saveGroupsXposed(groups: List<WxGroup>): Boolean {
+        val scope = hookScope()
         val arr = JSONArray()
         groups.forEach { arr.put(it.toJson()) }
         val text = arr.toString()
         var ok = false
-        for (p in CHATGROUP_FILES) {
+        for (p in chatgroupFiles(scope)) {
             val f = java.io.File(p)
             if (f.parentFile?.exists() != true) continue
             if (atomicWriteText(f, text)) {
@@ -717,9 +837,10 @@ object GroupStore {
                 break
             }
         }
-        val tmp = java.io.File(TMP_GROUPS)
+        val tmpPath = tmpGroups(scope)
+        val tmp = java.io.File(tmpPath)
         if (atomicWriteText(tmp, JSONObject().put("groups", arr).toString())) {
-            makeWorldReadable(TMP_GROUPS)
+            makeWorldReadable(tmpPath)
         } else {
             Log.e(TAG, "写 /data/local/tmp 镜像失败")
         }
@@ -730,11 +851,13 @@ object GroupStore {
     private fun providerQuery(context: Context?, segment: String): String? {
         if (context == null) return null
         return try {
-            val uri = android.net.Uri.parse("${providerUri(context)}/$segment")
+            // 带上宿主作用域，让 Provider 在多用户/分身场景下返回对应实例的数据
+            val scope = HostPackages.scopeOf(context)
+            val uri = android.net.Uri.parse("${providerUri(context)}/$segment?scope=$scope")
             context.contentResolver.query(uri, null, null, null, null)?.use { cur ->
                 if (cur.moveToFirst()) cur.getString(0) else null
             }.also {
-                Log.i(TAG, "Provider $segment -> ${if (it.isNullOrBlank()) "空" else "成功(${it.length}字符)"}")
+                Log.i(TAG, "Provider $segment ($scope) -> ${if (it.isNullOrBlank()) "空" else "成功(${it.length}字符)"}")
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Provider $segment 失败: ${t.message}")
@@ -749,9 +872,10 @@ object GroupStore {
      * 否则模块 App 首次保存会用它自己（可能很旧）的整表成为「最新」，盖掉微信里建的分组。
      */
     fun seedMirrorIfEmptyXposed() {
-        val tmp = java.io.File(TMP_GROUPS)
+        val scope = hookScope()
+        val tmp = java.io.File(tmpGroups(scope))
         if (!tmp.exists() || readGroupsFile(tmp) != null) return
-        if (readGroupsFile(firstExisting(CHATGROUP_FILES)) == null) return
+        if (readGroupsFile(firstExisting(chatgroupFiles(scope))) == null) return
         reconcileXposed()
     }
 
@@ -759,11 +883,17 @@ object GroupStore {
      * 跨进程镜像是否可写。模块 App 在 SELinux 下建不了 /data/local/tmp 里的新文件，
      * 只能覆盖已存在的 666 文件，所以首次需要 root 预创建（见 [provisionMirrorsWithRoot]）。
      */
-    fun mirrorsReady(): Boolean =
-        listOf(TMP_GROUPS, TMP_SETTINGS).all { java.io.File(it).let { f -> f.exists() && f.canWrite() } }
+    @JvmOverloads
+    fun mirrorsReady(ctx: Context? = null): Boolean {
+        val scope = ctx?.let { appScope(it) } ?: hookScope()
+        return listOf(tmpGroups(scope), tmpSettings(scope)).all {
+            java.io.File(it).let { f -> f.exists() && f.canWrite() }
+        }
+    }
 
     /** 用 su 预创建镜像文件并设为 666。会阻塞（等待 root 授权），必须在后台线程调用 */
-    fun provisionMirrorsWithRoot(): Boolean = try {
+    @JvmOverloads
+    fun provisionMirrorsWithRoot(ctx: Context? = null): Boolean = try {
         // 运行日志镜像也在这建：Hook 侧落盘、模块 App「运行日志」页读取（见 RunLog）
         // 签名镜像同理：分析器产物靠它送到微信进程
         //
@@ -772,16 +902,22 @@ object GroupStore {
         // 微信进程与模块 App 都写不进去 —— 这正是「分析器读不到运行时实测 / 应用签名失败」的根因。
         // 改为「先 rm 再 umask 000 重建」：umask 000 下 touch 直接产出 666（owner 是 shell
         // 也无所谓，666 对所有 uid 可写），稳定可靠。
-        val cmd = listOf(TMP_GROUPS, TMP_SETTINGS, RunLog.TMP_LOG, TMP_SIGNATURE)
-            .joinToString(" ; ") { "rm -f $it ; umask 000 ; touch $it" }
+        //
+        // 分身适配：为当前选中实例 + 所有已发现微信实例各建一套镜像，切换目标时无需再次 root 授权。
+        val scopes = LinkedHashSet<String>()
+        ctx?.let { scopes.add(appScope(it)) }
+        scopes.add(HostPackages.OFFICIAL_WECHAT)
+        ctx?.let { scopes.addAll(HostPackages.candidates(it).map { t -> t.scope }) }
+        val paths = scopes.flatMap { s ->
+            listOf(tmpGroups(s), tmpSettings(s), tmpLog(s), tmpSignature(s))
+        }
+        val cmd = paths.joinToString(" ; ") { "rm -f $it ; umask 000 ; touch $it" }
         val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
         p.outputStream.close()
         val ok = io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
         // 兜底：部分 ROM 上 chmod 可用，再补一次（微信/模块 App 不是文件 owner 时 Os.chmod 会失败，忽略）
         if (ok) {
-            for (it in listOf(TMP_GROUPS, TMP_SETTINGS, RunLog.TMP_LOG, TMP_SIGNATURE)) {
-                runCatching { makeWorldReadable(it) }
-            }
+            for (it in paths) runCatching { makeWorldReadable(it) }
         }
         ok
     } catch (t: Throwable) {
@@ -791,19 +927,22 @@ object GroupStore {
 
     /** 把当前分组镜像到 /data/local/tmp，供微信进程读取（微信已验证可读该目录） */
     private fun mirrorGroupsToTmp(ctx: Context) {
+        val scope = appScope(ctx)
+        val p = prefs(ctx, scope)
+        val path = tmpGroups(scope)
         try {
-            val json = prefs(ctx).getString(KEY_GROUPS, null)
+            val json = p.getString(KEY_GROUPS, null)
                 ?: JSONObject().put("groups", JSONArray()).toString()
-            val f = java.io.File(TMP_GROUPS)
+            val f = java.io.File(path)
             if (atomicWriteText(f, json)) {
-                makeWorldReadable(TMP_GROUPS)
-                prefs(ctx).edit().putLong(KEY_MIRROR_STAMP, fileStamp(f)).apply()
-                Log.i(TAG, "镜像分组到 /data/local/tmp 成功 (${json.length}字符)")
+                makeWorldReadable(path)
+                p.edit().putLong(KEY_MIRROR_STAMP, fileStamp(f)).apply()
+                Log.i(TAG, "镜像分组到 $path 成功 (${json.length}字符)")
             } else {
-                Log.e(TAG, "镜像分组到 /data/local/tmp 失败")
+                Log.e(TAG, "镜像分组到 $path 失败")
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "镜像分组到 /data/local/tmp 失败: ${t.message}")
+            Log.e(TAG, "镜像分组到 $path 失败: ${t.message}")
         }
         notifyGroupsChanged(ctx)
     }

@@ -17,6 +17,8 @@ import io.github.wxgroup.reborn.core.RunLog
 class WxGroupApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // 绑定当前选中目标实例的运行日志镜像（分身与主微信互不串日志）
+        RunLog.setScope(GroupStore.appScope(this))
         GroupStore.ensureDefaults(this)
         applyThemeMode()
         // 冷启动时 root 预创建跨进程镜像（运行日志 / 签名分析产物 / 分组 / 设置）。
@@ -24,8 +26,8 @@ class WxGroupApp : Application() {
         // 只能覆盖已存在的 666 文件），会导致：内置分析器读不到「运行时实测」、运行日志页空白。
         // 无 root 时静默失败（不阻塞启动）；已存在则跳过 su，避免每次冷启动弹 root 授权。
         Thread({
-            if (!GroupStore.mirrorsReady() || !RunLog.mirrorReady()) {
-                GroupStore.provisionMirrorsWithRoot()
+            if (!GroupStore.mirrorsReady(this) || !RunLog.mirrorReady()) {
+                GroupStore.provisionMirrorsWithRoot(this)
             }
         }, "wxgroup-provision").apply { isDaemon = true }.start()
         // 冷启动后台从仓库/镜像拉取最新微信签名：Action 更新仓库签名后，

@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Binder
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +19,11 @@ import org.json.JSONObject
  * android:exported="true"，让该 Provider 对所有包可见、可解析，从而绕过 AppsFilter。
  * Provider 运行在模块 App 进程，天然可读写本 App 私有数据，再由 Provider 协议回传微信。
  *
- * 只回应微信与本模块自己的查询（见 callerAllowed）。
+ * 分身适配：
+ *   - 放行所有微信家族包（主微信、改包名分身）与模块自身；
+ *   - 用 Binder.getCallingUid() 反推调用方所在用户，并校验 URI 上的 scope 参数
+ *     必须属于该用户，且多用户同包名分身各自拿到对应实例的数据；
+ *   - 主通道仍是 /data/local/tmp 中按 scope 隔离的镜像，Provider 只是兜底。
  */
 class GroupProvider : ContentProvider() {
 
@@ -28,7 +33,6 @@ class GroupProvider : ContentProvider() {
     private val PATH_GROUPS = "groups"
     private val PATH_SIGNATURE = "signature"
     private val COL_DATA = "data"
-    private val WECHAT_PKG = "com.tencent.mm"
 
     override fun onCreate(): Boolean = true
 
@@ -41,15 +45,21 @@ class GroupProvider : ContentProvider() {
     ): Cursor? {
         val ctx = context ?: return null
         // exported 是为了让微信能查；其它 App 一律拒绝，分组里全是联系人 / 群的 wxid
-        if (!callerAllowed()) return null
+        val caller = callingPackage ?: return null
+        if (!callerAllowed(caller)) return null
+        // 作用域缺省时按调用方自己推导；显式传入时只许读自己用户下的实例
+        val callerUser = HostPackages.userIdOfUid(Binder.getCallingUid())
+        val requested = HostPackages.targetOfScope(uri.getQueryParameter("scope"))
+        val scope = when {
+            requested == null -> HostPackages.Target(caller, callerUser).scope
+            requested.user != callerUser || !HostPackages.isWeChatFamily(requested.pkg) -> return null
+            else -> requested.scope
+        }
         val data = try {
             when (uri.lastPathSegment) {
-                PATH_GROUPS -> ctx.getSharedPreferences(GroupStore.PREFS, android.content.Context.MODE_PRIVATE)
-                    .getString(GroupStore.KEY_GROUPS, null)
-                    ?: JSONObject().put("groups", JSONArray()).toString()
+                PATH_GROUPS -> GroupStore.providerData(ctx, PATH_GROUPS, scope)
                 // 直接给「当前生效的那份」：分析器产物（版本匹配）> 用户手改 > 内置。
-                // 以前这里固定返回用户手改的，导致分析器产物永远到不了微信进程。
-                PATH_SIGNATURE -> GroupStore.effectiveSignatureJson(ctx) ?: ""
+                PATH_SIGNATURE -> GroupStore.providerData(ctx, PATH_SIGNATURE, scope)
                 else -> ""
             }
         } catch (t: Throwable) {
@@ -61,10 +71,11 @@ class GroupProvider : ContentProvider() {
         return c
     }
 
-    private fun callerAllowed(): Boolean {
-        val pkg = callingPackage ?: return false
-        return pkg == WECHAT_PKG || pkg == context?.packageName
-    }
+    private fun callerAllowed(caller: String): Boolean =
+        HostPackages.isWeChatFamily(caller) ||
+            caller == context?.packageName ||
+            caller == "io.github.wxgroup" ||
+            caller == "io.github.wxgroup.debug"
 
     // 以下为 ContentProvider 必须实现的空方法（本模块仅用 query 通道）
     override fun getType(uri: Uri): String? = "vnd.android.cursor.dir/$authority"

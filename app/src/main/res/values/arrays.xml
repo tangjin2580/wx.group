@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 模块默认作用域：仅微信 -->
+    <!-- 模块默认作用域：官方微信（分身/改包名实例请在 LSPosed 中手动勾选） -->
     <!-- xposed_scope 已由 META-INF/xposed/java_init.list 声明，此处保留供旧版兼容 -->
     <string-array name="xposed_scope">
         <item>com.tencent.mm</item>

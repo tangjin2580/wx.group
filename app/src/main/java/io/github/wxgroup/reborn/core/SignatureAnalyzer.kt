@@ -39,8 +39,7 @@ object SignatureAnalyzer {
      */
     const val ANALYZED_REVISION_BASE = 1_000_000
 
-    private const val WECHAT_PKG = WeChatKiller.WECHAT_PACKAGE
-    private const val TMP_SCAN_DIR = "/data/local/tmp/wxg_dexscan"
+    private val TMP_SCAN_DIR = "/data/local/tmp/wxg_dexscan"
 
     /** 反查结论的置信度 */
     enum class Level { OK, AMBIGUOUS, MISSING }
@@ -136,17 +135,20 @@ object SignatureAnalyzer {
     /** path → 展示名（base.apk / split0 / tinker-3） */
     private fun collectDexSources(ctx: Context, onProgress: (String) -> Unit): LinkedHashMap<String, String> {
         val out = LinkedHashMap<String, String>()
+        val target = HostPackages.selected(ctx)
         // ① 已安装 APK：/data/app 下的 base.apk 与 split 都是全局可读的，模块 App 直接读
+        var dataDir: String? = null
         runCatching {
             @Suppress("DEPRECATION")
-            val ai = ctx.packageManager.getApplicationInfo(WECHAT_PKG, 0)
+            val ai = HostPackages.applicationInfoOf(target, ctx) ?: return@runCatching
+            dataDir = ai.dataDir
             ai.sourceDir?.let { out[it] = "base.apk" }
             ai.splitSourceDirs?.forEachIndexed { i, p -> out[p] = "split$i" }
         }.onFailure { Log.w(TAG, "读取微信 ApplicationInfo 失败: ${it.message}") }
 
         // ② Tinker 热补丁 dex：微信私有目录，模块 App 读不到 → 用 root 拷到 /data/local/tmp
         //    真机上 8.0.79/3200 渠道包的真实类就在 patch dex 里，只扫 base.apk 会漏。
-        if (copyTinkerDex()) {
+        if (copyTinkerDex(dataDir)) {
             File(TMP_SCAN_DIR).listFiles()
                 ?.filter { it.isFile && (it.name.endsWith(".apk") || it.name.endsWith(".dex")) }
                 ?.sortedByDescending { it.lastModified() }
@@ -158,9 +160,10 @@ object SignatureAnalyzer {
     }
 
     /** 用 su 把 Tinker patch dex 拷到可读目录。失败不影响主流程（base.apk 通常够用） */
-    private fun copyTinkerDex(): Boolean {
+    private fun copyTinkerDex(dataDir: String?): Boolean {
+        val dir = dataDir ?: return false
         val cmd = "rm -rf $TMP_SCAN_DIR && mkdir -p $TMP_SCAN_DIR && " +
-            "for f in /data/user/0/$WECHAT_PKG/tinker/*/dex*/*.apk; do " +
+            "for f in $dir/tinker/*/dex*/*.apk; do " +
             "[ -f \"\$f\" ] && cp \"\$f\" $TMP_SCAN_DIR/ ; done ; " +
             "chmod -R 777 $TMP_SCAN_DIR 2>/dev/null; echo done"
         val r = suExec(cmd, timeoutMs = 25_000)

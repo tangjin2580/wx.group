@@ -91,7 +91,8 @@ fun HomeScreen(
     contentPadding: PaddingValues,
     onQuick: (QuickAction) -> Unit,
     onGuideToggle: () -> Unit,
-    onOpenSignature: () -> Unit
+    onOpenSignature: () -> Unit,
+    onPickTarget: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -103,7 +104,7 @@ fun HomeScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(WxSpace.betweenCards)
     ) {
-        item { StatusDashboard(state = state, onOpenSignature = onOpenSignature) }
+        item { StatusDashboard(state = state, onOpenSignature = onOpenSignature, onPickTarget = onPickTarget) }
 
         item {
             Column {
@@ -190,7 +191,11 @@ private fun overviewOf(state: HomeUiState): Overview = when {
 }
 
 @Composable
-private fun StatusDashboard(state: HomeUiState, onOpenSignature: () -> Unit) {
+private fun StatusDashboard(
+    state: HomeUiState,
+    onOpenSignature: () -> Unit,
+    onPickTarget: () -> Unit
+) {
     val colors = LocalAppColors.current
     val ov = overviewOf(state)
     val statusColor = when (ov.level) {
@@ -267,6 +272,14 @@ private fun StatusDashboard(state: HomeUiState, onOpenSignature: () -> Unit) {
                 label = "模块版本",
                 value = state.appVersion,
                 icon = Icons.Rounded.Info
+            )
+            HairlineDivider(startIndent = WxSpace.cardPadH, endIndent = WxSpace.cardPadH)
+            MetaRow(
+                label = "目标微信实例",
+                value = if (state.target.user == 0) "主微信" else "分身 · 用户 ${state.target.user}",
+                detail = state.target.displayName,
+                icon = Icons.Rounded.Android,
+                modifier = Modifier.clickableOnce(onClick = onPickTarget)
             )
             HairlineDivider(startIndent = WxSpace.cardPadH, endIndent = WxSpace.cardPadH)
             MetaRow(

@@ -4,7 +4,7 @@
 
 在微信会话列表顶部插入**可点开的收纳组行**，点进去就是一个二级页面，只显示这个组的成员会话；返回键回到上一级，效果类似微信自带的「折叠的群聊」。
 
-**当前版本 v1.6.3** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
+**当前版本 v1.6.4** → [下载 Release](https://github.com/tangjin2580/wx.group/releases/latest)
 
 ## 特性
 
@@ -16,6 +16,7 @@
 - ✅ **防御式 Hook**：每个 Hook 都包 try/catch + 日志，单条签名失效只会静默跳过该功能，不会崩微信。
 - ✅ **微信 8.0.78 适配**：会话适配器与长按菜单宿主类名随版本变更（如 `iq5/a1`→`jo5/y0`、`x3`→`s3`），经 DexKit 限包反查 + Hook 运行时动态锚定自动收编，无需手动改签名即可挂载。
 - ✅ **内置签名分析器 v1**：模块 App 内「签名分析器」页，root 环境下静态 DexKit 反查 + Hook 运行时实测回传（最高置信度），按微信版本生成签名并一键应用到当前版本；首页签名来源标注「分析器 / 内置 / 自定义」三态。
+- ✅ **分身微信通用全适配（v1.6.4）**：不绑死 `com.tencent.mm`，按微信类结构识别宿主；支持系统分身 / 多用户（如小米 XSpace 用户 999）/ 改包名分身 / 虚拟空间。分组、设置、签名、运行日志按宿主作用域隔离，互不串数据；首页可切换「目标微信实例」，强停也只作用于所选实例。
 - ✅ **已分组会话收纳**：已加入分组的会话在主会话列表自动隐藏（置顶会话除外），列表更清爽。
 
 ---
@@ -24,11 +25,12 @@
 
 1. 从 [Releases](https://github.com/tangjin2580/wx.group/releases/latest) 下载 `app-release.apk` 安装。
 2. 打开 **LSPosed Manager → 模块**，勾选启用 **微信分组**，作用域勾选 **微信 (com.tencent.mm)**。
-3. **（一次性，需 root）预创建跨进程镜像文件**——模块 App 进程在 SELinux 下无法在 `/data/local/tmp` 新建文件，只能覆盖已存在的世界可写文件：
+   - **使用分身微信时**：分身包名与用户 ID 可能与主微信不同，需在 LSPosed 中把**分身对应的微信包/用户**也加入模块作用域；多用户分身（如小米 XSpace 用户 999）还需把模块 APK 安装到该用户（`adb install --user 999 app-release.apk`）并在 LSPosed 中为该用户启用模块与作用域，然后重启微信。模块 App 首页「目标微信实例」可查看/切换当前操作的分身，自动列出候选并支持手动输入改包名分身的包名。
+3. **（一次性，需 root）预创建跨进程镜像文件**——模块 App 进程在 SELinux 下无法在 `/data/local/tmp` 新建文件，只能覆盖已存在的世界可写文件（v1.6.4 起模块启动时会自动为当前实例与所有已发现实例预创建，也可手动执行）：
    ```bash
-   adb shell su -c 'for f in groups settings log; do p=/data/local/tmp/wxgroup_reborn_$f.json; touch $p && chmod 666 $p; done'
+   adb shell su -c 'for f in groups settings log signature; do p=/data/local/tmp/wxgroup_reborn_$f.json; rm -f $p; umask 000; touch $p; done'
    ```
-   > 也可以在模块 App 里看到「模块状态：未激活」时，按提示用 root 创建（旧版设置页内置一键创建入口）。
+   > 分身作用域的文件名为 `wxgroup_reborn_<scope>_<kind>.json`（如 `wxgroup_reborn_u999_com.tencent.mm_log.json`），主用户官方微信沿用上面的旧文件名以兼容老数据。
    > `log` 这份是「运行日志」页的数据通道（微信进程 Hook 日志 → App 查看），v1.3.1 起需要。
 4. 强停微信后重新打开，会话列表顶部就会出现收纳组。
 
@@ -224,6 +226,17 @@ Xposed Hook 跑在**微信进程**里，分组数据由**模块 App 进程**创�
 ---
 
 ## 更新日志
+
+### v1.6.4（2026-12-30）
+
+- **分身微信通用全适配**：
+  - 新增 `core/HostPackages.kt`：按微信类结构（`LauncherUI` / `ConversationListView` / `Application`）识别宿主，不再硬卡 `com.tencent.mm`；支持系统分身、多用户同包名分身、改包名分身与虚拟空间。
+  - `MainHook` 按结构放行并排除子进程与模块自身；`ConversationGroupHook` / `MarkRead` / `AdaptiveResolve` / `SignatureAnalyzer` 的 dex 与 tinker 路径全部从宿主 `appContext` 推导。
+  - 分组、设置、签名、运行日志按宿主 `scope` 隔离镜像文件与 SharedPreferences（主用户官方微信沿用旧键旧路径，老数据无缝继承）；`GroupProvider` 按调用方 UID 反推用户 ID 校验作用域，防跨用户读取。
+  - `WeChatKiller` 支持 `am force-stop --user <user> <pkg>` 强停指定分身实例。
+  - 模块 App 首页新增「目标微信实例」选择与切换入口，支持自动枚举候选与手动输入分身包名；`AndroidManifest.xml` 补充 `QUERY_ALL_PACKAGES`。
+  - **分析器产物按微信版本全局共享**：同一版本 APK 的混淆结构对主微信/分身一致，分析一次即可供所有实例使用，避免分身回退到内置新版签名导致适配器类不匹配；Hook 侧镜像支持回退读取全局 legacy 镜像。
+  - 新增 `HostPackagesTest.kt`，单元测试共 28 项全绿；真机（小米 XSpace 用户 999）已验证 `scope=u999_com.tencent.mm`、`dataDir=/data/user/999/com.tencent.mm`、8.0.80 分析签名加载与全部核心 Hook 挂载。
 
 ### v1.6.3（2026-12-29）
 

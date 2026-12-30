@@ -139,9 +139,9 @@ object OnlineSignature {
         }
         val ok = GroupStore.saveSignature(ctx, text)
         if (!ok) return false
-        // 只有在线版本与已装微信一致时才镜像给微信进程，避免旧版本镜像污染
+        // 只有在线版本与已装目标微信一致时才镜像给微信进程，避免旧版本镜像污染
         if (installed != null && newVer == installed) {
-            GroupStore.mirrorSignatureToTmp(text)
+            GroupStore.mirrorSignatureToTmp(text, GroupStore.appScope(ctx))
         }
         Log.i(TAG, "在线签名已应用: $curRev($curVer) -> $newRev($newVer), 已装微信=$installed")
         return true

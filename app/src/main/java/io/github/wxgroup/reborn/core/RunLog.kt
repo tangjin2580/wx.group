@@ -28,8 +28,19 @@ import java.util.Locale
  */
 object RunLog {
 
-    /** 日志镜像文件（与 groups/settings 同目录同权限模型） */
+    /** 默认（主用户官方微信）日志镜像文件，其它宿主按 scope 加后缀 */
     const val TMP_LOG = "/data/local/tmp/wxgroup_reborn_log.json"
+
+    /** 当前进程绑定的镜像路径（Hook 侧由 GroupStore.setHookScope 注入，App 侧由 WxGroupApp 注入） */
+    @Volatile
+    private var currentPath: String = TMP_LOG
+
+    /** 切换当前进程的目标宿主作用域（主用户官方微信沿用旧文件名） */
+    fun setScope(scope: String) {
+        currentPath = GroupStore.tmpLog(scope)
+        lastSeenClearAt = 0L
+        writeBlockedUntil = 0L
+    }
 
     /** 内存缓冲上限：超出丢最老的（排查现场够用，且控制镜像文件体积） */
     private const val CAP = 400
@@ -110,7 +121,7 @@ object RunLog {
     }
 
     private fun flush() {
-        val f = java.io.File(TMP_LOG)
+        val f = java.io.File(currentPath)
         // 清空同步：App 刚清过 → 内存缓冲一起丢，否则下一轮 flush 又写回去
         val mirror = readMirror()
         if (mirror != null && mirror.clearedAt > lastSeenClearAt) {
@@ -138,7 +149,7 @@ object RunLog {
 
     /** 镜像文件快照；文件不存在 / JSON 非法返回 null */
     fun readMirror(): Snapshot? {
-        val f = java.io.File(TMP_LOG)
+        val f = java.io.File(currentPath)
         if (!f.exists()) return null
         return try {
             val root = JSONObject(f.readText())
@@ -162,7 +173,7 @@ object RunLog {
             .put("savedAt", System.currentTimeMillis())
             .put("clearedAt", System.currentTimeMillis())
             .put("lines", JSONArray())
-        java.io.File(TMP_LOG).writeText(json.toString())
+        java.io.File(currentPath).writeText(json.toString())
         true
     } catch (t: Throwable) {
         Log.e(TAG, "清空运行日志失败: ${t.message}")
@@ -170,11 +181,11 @@ object RunLog {
     }
 
     /** 镜像文件是否可写（App 侧用来决定要不要提示 root 预创建） */
-    fun mirrorReady(): Boolean = java.io.File(TMP_LOG).let { it.exists() && it.canWrite() }
+    fun mirrorReady(): Boolean = java.io.File(currentPath).let { it.exists() && it.canWrite() }
 
     /** 一条「root 预创建」提示命令，直接可复制进 adb */
     fun provisionHint(): String =
-        "adb shell su -c 'touch $TMP_LOG && chmod 666 $TMP_LOG'"
+        "adb shell su -c 'umask 000 ; touch $currentPath'"
 
     data class Snapshot(val savedAt: Long, val clearedAt: Long, val lines: List<String>)
 }

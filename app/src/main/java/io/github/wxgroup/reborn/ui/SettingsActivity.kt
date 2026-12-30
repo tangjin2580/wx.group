@@ -170,7 +170,7 @@ class SettingsActivity : AppCompatActivity() {
 
     /** 镜像文件不存在时，App 里的改动到不了微信 —— 显式提示，而不是只在日志里失败 */
     private fun refreshChannelState() {
-        val ready = GroupStore.mirrorsReady()
+        val ready = GroupStore.mirrorsReady(this)
         val show = !ready
         if (channelShown == show) return       // 状态没变就别重播动画
         channelShown = show
@@ -209,7 +209,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun provisionChannel() {
         Thread {
-            val ok = GroupStore.provisionMirrorsWithRoot()
+            val ok = GroupStore.provisionMirrorsWithRoot(this)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 // putSettings 顺带发变更通知，微信收到后会用自己那份分组填上空镜像

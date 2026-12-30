@@ -4,7 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 
 /**
- * 强制停止微信。
+ * 强制停止目标微信实例（主微信 / 多用户分身 / 改包名分身）。
  *
  * 改完签名/分组后重启微信才生效，这个能力就是干这个的。
  *
@@ -16,16 +16,26 @@ import android.content.Context
  */
 object WeChatKiller {
 
-    const val WECHAT_PACKAGE = "com.tencent.mm"
+    const val WECHAT_PACKAGE = HostPackages.OFFICIAL_WECHAT
 
     /**
-     * 尝试强杀微信。**不要在 UI 线程调用**（`su` 要等 root 管理器授权，会 ANR）。
+     * 尝试强杀目标微信。**不要在 UI 线程调用**（`su` 要等 root 管理器授权，会 ANR）。
      *
+     * @param target 目标实例，默认取模块 App 当前选中的微信
      * @return true = su 提权成功杀掉了进程；false = 提权失败（已尝试后台兜底）
      */
-    fun forceStop(context: Context): Boolean {
+    @JvmOverloads
+    fun forceStop(
+        context: Context,
+        target: HostPackages.Target = HostPackages.selected(context)
+    ): Boolean {
+        val cmd = if (target.user == 0) {
+            "am force-stop ${target.pkg}"
+        } else {
+            "am force-stop --user ${target.user} ${target.pkg}"
+        }
         val killedBySu = try {
-            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $WECHAT_PACKAGE"))
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             p.outputStream.close()
             // su 等 root 授权最多 8s；兼容 API 24/25（无 waitFor(timeout)）
             io.github.wxgroup.reborn.util.ProcessCompat.waitForSuccess(p, 8_000L)
@@ -36,7 +46,7 @@ object WeChatKiller {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         try {
             @Suppress("DEPRECATION")
-            am?.killBackgroundProcesses(WECHAT_PACKAGE)
+            am?.killBackgroundProcesses(target.pkg)
         } catch (_: Throwable) {
         }
         return killedBySu
